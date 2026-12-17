@@ -1,0 +1,29 @@
+workflows:
+  hermes-chat-android:
+    name: Hermes Chat Android
+    max_build_duration: 30
+    environment:
+      flutter: stable
+      java: 17
+    scripts:
+      - name: Decode binary assets (stored as base64 text)
+        script: |
+          set -euo pipefail
+          find . -name '*.b64' -print0 | while IFS= read -r -d '' f; do
+            base64 --decode < "$f" > "${f%.b64}"
+            test -s "${f%.b64}"
+            rm "$f"
+          done
+          chmod +x android/gradlew
+          if [ ! -f android/debug.keystore ]; then
+            keytool -genkeypair -v -keystore android/debug.keystore -storepass android -keypass android -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+          fi
+          ls -l android/gradle/wrapper/gradle-wrapper.jar android/debug.keystore
+      - name: Get Flutter packages
+        script: flutter pub get
+      - name: Build release APK (arm64 only, GeckoView kernel is huge)
+        script: |
+          export KEYSTORE_PATH="$CM_BUILD_DIR/android/debug.keystore"
+          flutter build apk --release --target-platform android-arm64
+    artifacts:
+      - build/app/outputs/flutter-apk/app-release.apk

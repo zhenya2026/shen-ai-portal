@@ -1,0 +1,5148 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:math' as math;
+
+import 'package:file_picker/file_picker.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:flutter/services.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:share_plus/share_plus.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import 'portal.dart';
+import 'settings.dart';
+import 'setup.dart';
+
+const String kDefaultUrl = '';
+const String kDefaultKey = '';
+const String kDefaultModel = 'hermes-agent';
+const String kDeepSeekKey = '';
+const int kSendFileLimit = 8000;
+const String kServerFilesUrl = '';
+const String kServerFilesUser = '';
+const String kServerFilesPassword = '';
+
+String gFilesUrl = kServerFilesUrl;
+String gFilesUser = kServerFilesUser;
+String gFilesPass = kServerFilesPassword;
+String gProvider = 'DeepSeek';
+
+const Color kAccent = Color(0xFF1665E8);
+const Color kErrorText = Color(0xFF9E2424);
+// Palette globals, swapped on dark-mode toggle (whole app rebuilds).
+Color kBg = const Color(0xFFF8F8F5);
+Color kCard = Colors.white;
+Color kUserBubble = const Color(0xFFE9EEF8);
+Color kErrorBg = const Color(0xFFFCECEC);
+Color kText = const Color(0xFF1E2024);
+Color kDim = const Color(0xFF7A808A);
+Color kLine = const Color(0xFFE2E3E1);
+Color kReasonBg = const Color(0xFFF2F2F0);
+
+void applyPalette(bool dark) {
+  if (dark) {
+    kBg = const Color(0xFF131417);
+    kCard = const Color(0xFF1E2024);
+    kUserBubble = const Color(0xFF27334D);
+    kErrorBg = const Color(0xFF3A1E1E);
+    kText = const Color(0xFFF2F2F0);
+    kDim = const Color(0xFF9AA0AA);
+    kLine = const Color(0xFF33363D);
+    kReasonBg = const Color(0xFF232529);
+  } else {
+    kBg = const Color(0xFFF8F8F5);
+    kCard = Colors.white;
+    kUserBubble = const Color(0xFFE9EEF8);
+    kErrorBg = const Color(0xFFFCECEC);
+    kText = const Color(0xFF1E2024);
+    kDim = const Color(0xFF7A808A);
+    kLine = const Color(0xFFE2E3E1);
+    kReasonBg = const Color(0xFFF2F2F0);
+  }
+}
+
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  await SystemChrome.setPreferredOrientations(<DeviceOrientation>[
+    DeviceOrientation.portraitUp,
+  ]);
+  runApp(const HermesApp());
+}
+
+class HermesApp extends StatefulWidget {
+  const HermesApp({super.key});
+
+  @override
+  State<HermesApp> createState() => _HermesAppState();
+}
+
+class _HermesAppState extends State<HermesApp> {
+  bool _dark = false;
+
+  @override
+  void initState() {
+    super.initState();
+    SharedPreferences.getInstance().then((SharedPreferences prefs) {
+      final bool dark = prefs.getBool('dark_mode') ?? false;
+      if (mounted && dark != _dark) {
+        setState(() {
+          _dark = dark;
+          applyPalette(dark);
+        });
+      }
+    });
+  }
+
+  Future<void> _toggleDark() async {
+    setState(() {
+      _dark = !_dark;
+      applyPalette(_dark);
+    });
+    final SharedPreferences prefs = await SharedPreferences.getInstance();
+    await prefs.setBool('dark_mode', _dark);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final ColorScheme scheme = ColorScheme.fromSeed(
+      seedColor: kAccent,
+      brightness: _dark ? Brightness.dark : Brightness.light,
+      surface: kCard,
+    );
+    return MaterialApp(
+      title: '神',
+      debugShowCheckedModeBanner: false,
+      theme: ThemeData(
+        useMaterial3: true,
+        colorScheme: scheme,
+        scaffoldBackgroundColor: kBg,
+        fontFamilyFallback: const <String>[
+          'Noto Sans CJK SC',
+          'Noto Sans SC',
+          'Noto Color Emoji',
+          'Roboto',
+        ],
+        inputDecorationTheme: InputDecorationTheme(
+          filled: true,
+          fillColor: kCard,
+          border: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(14),
+            borderSide: BorderSide(color: kLine),
+          ),
+          enabledBorder: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(14),
+            borderSide: BorderSide(color: kLine),
+          ),
+          focusedBorder: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(14),
+            borderSide: const BorderSide(color: kAccent),
+          ),
+        ),
+      ),
+      home: HomePage(dark: _dark, onToggleDark: _toggleDark),
+    );
+  }
+}
+
+class AppSettings {
+  AppSettings({
+    required this.baseUrl,
+    required this.apiKey,
+    required this.model,
+    required this.deepSeekKey,
+  });
+
+  String baseUrl;
+  String apiKey;
+  String model;
+  String deepSeekKey;
+
+  AppSettings copy() => AppSettings(
+    baseUrl: baseUrl,
+    apiKey: apiKey,
+    model: model,
+    deepSeekKey: deepSeekKey,
+  );
+
+  static AppSettings defaults() => AppSettings(
+    baseUrl: kDefaultUrl,
+    apiKey: kDefaultKey,
+    model: kDefaultModel,
+    deepSeekKey: kDeepSeekKey,
+  );
+
+  static Future<AppSettings> load() async {
+    final SharedPreferences prefs = await SharedPreferences.getInstance();
+    gProvider = prefs.getString('model_provider') ?? 'DeepSeek';
+    final String savedBase = prefs.getString('base_url') ?? '';
+    final String fu = prefs.getString('files_user') ?? '';
+    if (fu.isNotEmpty) {
+      gFilesUser = fu;
+      gFilesPass = prefs.getString('files_pass') ?? '';
+      final String b = savedBase.isEmpty ? kDefaultUrl : savedBase;
+      gFilesUrl = '${b.replaceAll(RegExp(r'/+$'), '')}/files/';
+    }
+    return AppSettings(
+      baseUrl: savedBase.isEmpty ? kDefaultUrl : savedBase,
+      apiKey: (prefs.getString('api_key') ?? '').isEmpty ? kDefaultKey : prefs.getString('api_key')!,
+      model: prefs.getString('model') ?? kDefaultModel,
+      deepSeekKey: (prefs.getString('deepseek_key') ?? '').isEmpty ? kDeepSeekKey : prefs.getString('deepseek_key')!,
+    );
+  }
+
+  Future<void> save() async {
+    final SharedPreferences prefs = await SharedPreferences.getInstance();
+    await prefs.setString('base_url', baseUrl);
+    await prefs.setString('api_key', apiKey);
+    await prefs.setString('model', model);
+    await prefs.setString('deepseek_key', deepSeekKey);
+  }
+}
+
+class ChatMessage {
+  ChatMessage({
+    String? id,
+    required this.role,
+    required this.content,
+    this.reasoning = '',
+    this.isError = false,
+    this.canRetry = false,
+    this.isStreaming = false,
+    this.imagePath = '',
+    List<String>? activity,
+    DateTime? createdAt,
+  }) : id = id ?? DateTime.now().microsecondsSinceEpoch.toString(),
+       activity = activity ?? <String>[],
+       createdAt = createdAt ?? DateTime.now();
+
+  final String id;
+  final String role;
+  String content;
+  String reasoning;
+  final bool isError;
+  final bool canRetry;
+  bool isStreaming;
+  final String imagePath;
+  List<String> activity;
+  final DateTime createdAt;
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+    'id': id,
+    'role': role,
+    'content': content,
+    'reasoning': reasoning,
+    'isError': isError,
+    'canRetry': canRetry,
+    'isStreaming': isStreaming,
+    'createdAt': createdAt.toIso8601String(),
+    'imagePath': imagePath,
+    'activity': activity,
+  };
+
+  factory ChatMessage.fromJson(Map<String, dynamic> json) {
+    return ChatMessage(
+      id: json['id']?.toString(),
+      role: (json['role'] ?? 'assistant').toString(),
+      content: (json['content'] ?? '').toString(),
+      reasoning: (json['reasoning'] ?? '').toString(),
+      imagePath: (json['imagePath'] ?? '').toString(),
+      isError: json['isError'] == true,
+      canRetry: json['canRetry'] == true,
+      isStreaming: json['isStreaming'] == true,
+      activity: json['activity'] is List
+          ? (json['activity'] as List).map((dynamic e) => e.toString()).toList()
+          : <String>[],
+      createdAt: DateTime.tryParse((json['createdAt'] ?? '').toString()),
+    );
+  }
+}
+
+class Conversation {
+  Conversation({
+    String? id,
+    this.customTitle = '',
+    List<String>? activity,
+    DateTime? createdAt,
+    DateTime? updatedAt,
+    List<ChatMessage>? displayMessages,
+    List<Map<String, String>>? apiMessages,
+    this.usedTokens = 0,
+    this.lastFailedText = '',
+    this.usageRequests = 0,
+    this.usagePrompt = 0,
+    this.usageCompletion = 0,
+    this.usageCached = 0,
+    this.usageCachedKnown = false,
+    this.lastUsage,
+  }) : id =
+           id ??
+           '${DateTime.now().microsecondsSinceEpoch}-${math.Random().nextInt(999999)}',
+       createdAt = createdAt ?? DateTime.now(),
+       updatedAt = updatedAt ?? DateTime.now(),
+       displayMessages = displayMessages ?? <ChatMessage>[],
+       apiMessages = apiMessages ?? <Map<String, String>>[],
+       activity = activity ?? <String>[];
+
+  final String id;
+  String customTitle;
+  List<String> activity;
+  final DateTime createdAt;
+  DateTime updatedAt;
+  final List<ChatMessage> displayMessages;
+  final List<Map<String, String>> apiMessages;
+  int usedTokens;
+  String lastFailedText;
+  int usageRequests;
+  int usagePrompt;
+  int usageCompletion;
+  int usageCached;
+  bool usageCachedKnown;
+  Map<String, dynamic>? lastUsage;
+
+  factory Conversation.fresh() {
+    final Conversation conversation = Conversation();
+    conversation.displayMessages.add(
+      ChatMessage(
+        role: 'assistant',
+        content: '你好，我是 Hermes。直接发消息吧。点左上消息泡看旁聊，下方「文件库」可存文件、下载服务器文件。',
+      ),
+    );
+    return conversation;
+  }
+
+  String get title {
+    if (customTitle.trim().isNotEmpty) return customTitle.trim();
+    for (final ChatMessage message in displayMessages) {
+      if (message.role == 'user' && message.content.trim().isNotEmpty) {
+        String first = message.content.trim().split('\n').first.trim();
+        first = first.replaceFirst(RegExp(r'^【文件：[^】]+】\s*'), '');
+        if (first.runes.length > 24) {
+          first = '${String.fromCharCodes(first.runes.take(24))}…';
+        }
+        return first.isEmpty ? '新对话' : first;
+      }
+    }
+    return '新对话';
+  }
+
+  String get preview {
+    for (final ChatMessage message in displayMessages.reversed) {
+      final String text = message.content.trim().replaceAll(
+        RegExp(r'\s+'),
+        ' ',
+      );
+      if (text.isEmpty) continue;
+      if (displayMessages.length == 1 && message.role == 'assistant') {
+        return '暂无消息';
+      }
+      return text.runes.length > 42
+          ? '${String.fromCharCodes(text.runes.take(42))}…'
+          : text;
+    }
+    return '暂无消息';
+  }
+
+  void touch() => updatedAt = DateTime.now();
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+    'id': id,
+    'customTitle': customTitle,
+    'activity': activity,
+    'createdAt': createdAt.toIso8601String(),
+    'updatedAt': updatedAt.toIso8601String(),
+    'usedTokens': usedTokens,
+    'lastFailedText': lastFailedText,
+    'usageRequests': usageRequests,
+    'usagePrompt': usagePrompt,
+    'usageCompletion': usageCompletion,
+    'usageCached': usageCached,
+    'usageCachedKnown': usageCachedKnown,
+    'lastUsage': lastUsage,
+    'displayMessages': displayMessages
+        .map((ChatMessage m) => m.toJson())
+        .toList(),
+    'apiMessages': apiMessages,
+  };
+
+  factory Conversation.fromJson(Map<String, dynamic> json) {
+    final List<ChatMessage> display = <ChatMessage>[];
+    final dynamic rawDisplay = json['displayMessages'];
+    if (rawDisplay is List) {
+      for (final dynamic item in rawDisplay) {
+        if (item is Map) {
+          display.add(ChatMessage.fromJson(Map<String, dynamic>.from(item)));
+        }
+      }
+    }
+    final List<Map<String, String>> api = <Map<String, String>>[];
+    final dynamic rawApi = json['apiMessages'];
+    if (rawApi is List) {
+      for (final dynamic item in rawApi) {
+        if (item is Map) {
+          api.add(<String, String>{
+            'role': (item['role'] ?? 'user').toString(),
+            'content': (item['content'] ?? '').toString(),
+          });
+        }
+      }
+    }
+    return Conversation(
+      id: json['id']?.toString(),
+      customTitle: (json['customTitle'] ?? '').toString(),
+      activity: json['activity'] is List
+          ? (json['activity'] as List).map((dynamic e) => e.toString()).toList()
+          : <String>[],
+      createdAt: DateTime.tryParse((json['createdAt'] ?? '').toString()),
+      updatedAt: DateTime.tryParse((json['updatedAt'] ?? '').toString()),
+      displayMessages: display,
+      apiMessages: api,
+      usedTokens: json['usedTokens'] is num
+          ? (json['usedTokens'] as num).toInt()
+          : 0,
+      lastFailedText: (json['lastFailedText'] ?? '').toString(),
+      usageRequests: (json['usageRequests'] as num?)?.toInt() ?? 0,
+      usagePrompt: (json['usagePrompt'] as num?)?.toInt() ?? 0,
+      usageCompletion: (json['usageCompletion'] as num?)?.toInt() ?? 0,
+      usageCached: (json['usageCached'] as num?)?.toInt() ?? 0,
+      usageCachedKnown: json['usageCachedKnown'] == true,
+      lastUsage: json['lastUsage'] is Map
+          ? Map<String, dynamic>.from(json['lastUsage'] as Map)
+          : null,
+    );
+  }
+}
+
+class ConversationStore {
+  static Future<File> _file() async {
+    final Directory docs = await getApplicationDocumentsDirectory();
+    return File('${docs.path}/conversations.json');
+  }
+
+  static Future<({List<Conversation> conversations, String currentId})>
+  load() async {
+    try {
+      final File file = await _file();
+      if (await file.exists()) {
+        final dynamic decoded = jsonDecode(await file.readAsString());
+        if (decoded is Map && decoded['conversations'] is List) {
+          final List<Conversation> conversations = <Conversation>[];
+          for (final dynamic item in decoded['conversations'] as List) {
+            if (item is Map) {
+              conversations.add(
+                Conversation.fromJson(Map<String, dynamic>.from(item)),
+              );
+            }
+          }
+          if (conversations.isNotEmpty) {
+            conversations.sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+            String currentId = (decoded['currentId'] ?? '').toString();
+            if (!conversations.any((c) => c.id == currentId)) {
+              currentId = conversations.first.id;
+            }
+            return (conversations: conversations, currentId: currentId);
+          }
+        }
+      }
+    } catch (_) {
+      // Corrupt local history should not prevent the app from opening.
+    }
+    final Conversation fresh = Conversation.fresh();
+    return (conversations: <Conversation>[fresh], currentId: fresh.id);
+  }
+
+  static Future<void> save(
+    List<Conversation> conversations,
+    String currentId,
+  ) async {
+    final File file = await _file();
+    final String text = jsonEncode(<String, dynamic>{
+      'currentId': currentId,
+      'conversations': conversations
+          .map((Conversation c) => c.toJson())
+          .toList(),
+    });
+    await file.writeAsString(text, encoding: utf8, flush: true);
+  }
+}
+
+enum ApiErrorKind { connection, timeout, http, format, cancelled, other }
+
+class ApiException implements Exception {
+  ApiException(this.message, {this.kind = ApiErrorKind.other});
+  final String message;
+  final ApiErrorKind kind;
+  @override
+  String toString() => message;
+}
+
+class ChatCancellation {
+  bool cancelled = false;
+  HttpClient? _client;
+
+  void attach(HttpClient client) {
+    _client = client;
+    if (cancelled) client.close(force: true);
+  }
+
+  void cancel() {
+    cancelled = true;
+    _client?.close(force: true);
+  }
+
+  void throwIfCancelled() {
+    if (cancelled) {
+      throw ApiException('已取消等待。', kind: ApiErrorKind.cancelled);
+    }
+  }
+}
+
+class JobUnsupported implements Exception {}
+
+class ChatResult {
+  ChatResult({
+    required this.content,
+    required this.reasoning,
+    this.totalTokens,
+    this.usage,
+  });
+  final String content;
+  final String reasoning;
+  final int? totalTokens;
+  final Map<String, dynamic>? usage;
+}
+
+/// Cached-token count from a usage map, or -1 when the gateway does not
+/// return any cache field (Hermes gateway measured: none).
+int cachedTokensOf(Map<String, dynamic>? usage) {
+  if (usage == null) return -1;
+  int? pick(dynamic v) => v is num ? v.toInt() : null;
+  final int? a = pick(usage['prompt_cache_hit_tokens']);
+  if (a != null) return a;
+  final dynamic details = usage['prompt_tokens_details'];
+  if (details is Map) {
+    final int? b = pick(details['cached_tokens']);
+    if (b != null) return b;
+  }
+  final dynamic inputDetails = usage['input_tokens_details'];
+  if (inputDetails is Map) {
+    final int? c = pick(inputDetails['cached_tokens']);
+    if (c != null) return c;
+  }
+  final int? d = pick(usage['cache_read_input_tokens']);
+  if (d != null) return d;
+  final int? e = pick(usage['cached_tokens']);
+  if (e != null) return e;
+  return -1;
+}
+
+class ApiClient {
+  static String _trimBase(String raw) {
+    String base = raw.trim();
+    while (base.endsWith('/')) {
+      base = base.substring(0, base.length - 1);
+    }
+    return base;
+  }
+
+  static Uri chatUri(String rawBase) {
+    final String base = _trimBase(rawBase);
+    if (base.endsWith('/v1/chat/completions')) return Uri.parse(base);
+    if (base.endsWith('/v1')) return Uri.parse('$base/chat/completions');
+    return Uri.parse('$base/v1/chat/completions');
+  }
+
+  static Uri modelsUri(String rawBase) {
+    final String base = _trimBase(rawBase);
+    if (base.endsWith('/v1/chat/completions')) {
+      return Uri.parse(
+        '${base.substring(0, base.length - '/chat/completions'.length)}/models',
+      );
+    }
+    if (base.endsWith('/v1')) return Uri.parse('$base/models');
+    return Uri.parse('$base/v1/models');
+  }
+
+  static Future<dynamic> _requestJson({
+    required Uri uri,
+    required String apiKey,
+    String method = 'GET',
+    Map<String, dynamic>? body,
+    Duration timeout = const Duration(seconds: 30),
+    ChatCancellation? cancellation,
+  }) async {
+    if (!uri.hasScheme || uri.host.isEmpty) {
+      throw ApiException('服务器地址不完整，请到设置里检查 Base URL。');
+    }
+    final HttpClient client = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 20);
+    cancellation?.attach(client);
+    final DateTime deadline = DateTime.now().add(timeout);
+    Duration remaining() {
+      final Duration left = deadline.difference(DateTime.now());
+      if (left <= Duration.zero) {
+        throw ApiException('等待超时，可继续等待或重试。', kind: ApiErrorKind.timeout);
+      }
+      return left;
+    }
+
+    try {
+      cancellation?.throwIfCancelled();
+      final HttpClientRequest request = await client
+          .openUrl(method, uri)
+          .timeout(remaining());
+      request.headers.set(HttpHeaders.acceptHeader, 'application/json');
+      if (apiKey.trim().isNotEmpty) {
+        request.headers.set(
+          HttpHeaders.authorizationHeader,
+          'Bearer ${apiKey.trim()}',
+        );
+      }
+      if (body != null) {
+        final List<int> bytes = utf8.encode(jsonEncode(body));
+        request.headers.contentType = ContentType.json;
+        request.headers.contentLength = bytes.length;
+        request.add(bytes);
+      }
+      final HttpClientResponse response = await request.close().timeout(
+        remaining(),
+      );
+      final String text = await response
+          .transform(utf8.decoder)
+          .join()
+          .timeout(remaining());
+      dynamic decoded;
+      if (text.trim().isNotEmpty) {
+        try {
+          decoded = jsonDecode(text);
+        } on FormatException {
+          throw ApiException(
+            '服务器返回了看不懂的内容（HTTP ${response.statusCode}）。',
+            kind: ApiErrorKind.format,
+          );
+        }
+      }
+      if (response.statusCode < 200 || response.statusCode >= 300) {
+        String detail = text.trim();
+        if (decoded is Map && decoded['error'] != null) {
+          final dynamic error = decoded['error'];
+          if (error is Map && error['message'] != null) {
+            detail = error['message'].toString();
+          } else {
+            detail = error.toString();
+          }
+        }
+        if (detail.length > 300) detail = detail.substring(0, 300);
+        throw ApiException(
+          '服务器报错 HTTP ${response.statusCode}${detail.isEmpty ? '' : '：$detail'}',
+          kind: ApiErrorKind.http,
+        );
+      }
+      return decoded;
+    } on ApiException {
+      rethrow;
+    } catch (e) {
+      if (cancellation?.cancelled == true) {
+        throw ApiException('已取消等待。', kind: ApiErrorKind.cancelled);
+      }
+      if (e is TimeoutException) {
+        throw ApiException('等待超时，可继续等待或重试。', kind: ApiErrorKind.timeout);
+      }
+      if (e is SocketException) {
+        throw ApiException(
+          '连接不上服务器：${e.message}。检查网络，或服务器是否开机。',
+          kind: ApiErrorKind.connection,
+        );
+      }
+      if (e is HandshakeException) {
+        throw ApiException(
+          '连接不上服务器：HTTPS 握手失败（${e.message}）。',
+          kind: ApiErrorKind.connection,
+        );
+      }
+      if (e is HttpException) {
+        throw ApiException(
+          '连接不上服务器：${e.message}。检查网络，或服务器是否开机。',
+          kind: ApiErrorKind.connection,
+        );
+      }
+      rethrow;
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  static String _contentToText(dynamic content) {
+    if (content == null) return '';
+    if (content is String) return content;
+    if (content is List) {
+      final List<String> parts = <String>[];
+      for (final dynamic item in content) {
+        if (item is Map) {
+          final dynamic text = item['text'] ?? item['content'];
+          if (text != null) parts.add(text.toString());
+        } else if (item != null) {
+          parts.add(item.toString());
+        }
+      }
+      return parts.join('\n');
+    }
+    return content.toString();
+  }
+
+  static Future<ChatResult> chat({
+    required AppSettings settings,
+    required List<Map<String, dynamic>> messages,
+    ChatCancellation? cancellation,
+  }) async {
+    final dynamic decoded = await _requestJson(
+      uri: chatUri(settings.baseUrl),
+      apiKey: settings.apiKey,
+      method: 'POST',
+      timeout: const Duration(minutes: 10),
+      cancellation: cancellation,
+      body: <String, dynamic>{
+        'model': settings.model,
+        'messages': messages,
+        'stream': false,
+      },
+    );
+    if (decoded is! Map) {
+      throw ApiException('服务器返回格式不正确。');
+    }
+    final dynamic choices = decoded['choices'];
+    if (choices is! List || choices.isEmpty || choices.first is! Map) {
+      throw ApiException('服务器没有返回回复内容。');
+    }
+    final dynamic message = (choices.first as Map)['message'];
+    if (message is! Map) {
+      throw ApiException('服务器返回格式不正确。');
+    }
+    final String content = _contentToText(message['content']).trim();
+    final String reasoning = _contentToText(
+      message['reasoning_content'] ?? message['reasoning'],
+    ).trim();
+    if (content.isEmpty) {
+      throw ApiException('服务器回了空内容。');
+    }
+    int? totalTokens;
+    Map<String, dynamic>? usageMap;
+    final dynamic usage = decoded['usage'];
+    if (usage is Map) {
+      usageMap = Map<String, dynamic>.from(usage);
+      if (usage['total_tokens'] is num) {
+        totalTokens = (usage['total_tokens'] as num).toInt();
+      }
+    }
+    return ChatResult(
+      content: content,
+      reasoning: reasoning,
+      totalTokens: totalTokens,
+      usage: usageMap,
+    );
+  }
+
+  static Future<ChatResult> chatStream({
+    required AppSettings settings,
+    required List<Map<String, dynamic>> messages,
+    required ChatCancellation cancellation,
+    required void Function(String content, String reasoning) onProgress,
+  }) async {
+    // One request id for every attempt: if the gateway ever honours
+    // idempotency headers, reconnects cannot re-run tools server-side.
+    final String requestId =
+        'hermes-${DateTime.now().microsecondsSinceEpoch}';
+    bool sawProgress = false;
+    void trackedProgress(String content, String reasoning) {
+      if (content.trim().isNotEmpty || reasoning.trim().isNotEmpty) {
+        sawProgress = true;
+      }
+      onProgress(content, reasoning);
+    }
+
+    Object? lastError;
+    for (int attempt = 0; attempt < 4; attempt++) {
+      try {
+        return await _chatStreamOnce(
+          settings: settings,
+          messages: messages,
+          cancellation: cancellation,
+          onProgress: trackedProgress,
+          requestId: requestId,
+        );
+      } on ApiException catch (e) {
+        lastError = e;
+        final bool retryable =
+            e.kind == ApiErrorKind.connection ||
+            e.kind == ApiErrorKind.timeout;
+        // Once partial content arrived the server may already have run
+        // tools; do not silently resend. Surface the error with the
+        // manual retry button instead.
+        if (!retryable || cancellation.cancelled || sawProgress) rethrow;
+        if (attempt >= 3) rethrow;
+        await Future<void>.delayed(Duration(seconds: 2 + attempt * 3));
+        cancellation.throwIfCancelled();
+      }
+    }
+    throw lastError ?? ApiException('连接不上服务器，请重试。');
+  }
+
+  static Future<ChatResult> _chatStreamOnce({
+    required AppSettings settings,
+    required List<Map<String, dynamic>> messages,
+    required ChatCancellation cancellation,
+    required void Function(String content, String reasoning) onProgress,
+    String? requestId,
+  }) async {
+    final Uri uri = chatUri(settings.baseUrl);
+    if (!uri.hasScheme || uri.host.isEmpty) {
+      throw ApiException('服务器地址不完整，请到设置里检查 Base URL。');
+    }
+    final HttpClient client = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 20);
+    cancellation.attach(client);
+    final DateTime deadline = DateTime.now().add(const Duration(minutes: 20));
+    Duration remaining() {
+      final Duration left = deadline.difference(DateTime.now());
+      if (left <= Duration.zero) {
+        throw ApiException('等待超时，可继续等待或重试。', kind: ApiErrorKind.timeout);
+      }
+      return left;
+    }
+
+    String content = '';
+    String reasoning = '';
+    int? totalTokens;
+    Map<String, dynamic>? usageMap;
+    try {
+      cancellation.throwIfCancelled();
+      final HttpClientRequest request = await client
+          .postUrl(uri)
+          .timeout(remaining());
+      request.headers.set(HttpHeaders.acceptHeader, 'text/event-stream');
+      request.headers.set(HttpHeaders.connectionHeader, 'keep-alive');
+      if (requestId != null) {
+        request.headers.set('X-Request-Id', requestId);
+        request.headers.set('Idempotency-Key', requestId);
+      }
+      if (settings.apiKey.trim().isNotEmpty) {
+        request.headers.set(
+          HttpHeaders.authorizationHeader,
+          'Bearer ${settings.apiKey.trim()}',
+        );
+      }
+      final List<int> bytes = utf8.encode(
+        jsonEncode(<String, dynamic>{
+          'model': settings.model,
+          'messages': messages,
+          'stream': true,
+          'stream_options': <String, dynamic>{'include_usage': true},
+        }),
+      );
+      request.headers.contentType = ContentType.json;
+      request.headers.contentLength = bytes.length;
+      request.add(bytes);
+      final HttpClientResponse response = await request.close().timeout(
+        remaining(),
+      );
+      final String contentType = response.headers.contentType?.mimeType ?? '';
+      if (response.statusCode < 200 || response.statusCode >= 300) {
+        final String text = await response
+            .transform(utf8.decoder)
+            .join()
+            .timeout(remaining());
+        String detail = text.trim();
+        try {
+          final dynamic decoded = jsonDecode(text);
+          if (decoded is Map && decoded['error'] != null) {
+            final dynamic error = decoded['error'];
+            detail = error is Map && error['message'] != null
+                ? error['message'].toString()
+                : error.toString();
+          }
+        } catch (_) {}
+        final String lower = detail.toLowerCase();
+        final bool streamUnsupported =
+            lower.contains('stream') &&
+            (response.statusCode == 400 ||
+                response.statusCode == 404 ||
+                response.statusCode == 405 ||
+                response.statusCode == 415 ||
+                response.statusCode == 501);
+        if (streamUnsupported) {
+          return await chat(
+            settings: settings,
+            messages: messages,
+            cancellation: cancellation,
+          );
+        }
+        if (detail.length > 300) detail = detail.substring(0, 300);
+        throw ApiException(
+          '服务器报错 HTTP ${response.statusCode}${detail.isEmpty ? '' : '：$detail'}',
+          kind: ApiErrorKind.http,
+        );
+      }
+      if (!contentType.contains('text/event-stream')) {
+        final String text = await response
+            .transform(utf8.decoder)
+            .join()
+            .timeout(remaining());
+        dynamic decoded;
+        try {
+          decoded = jsonDecode(text);
+        } on FormatException {
+          throw ApiException(
+            '服务器返回了看不懂的内容（HTTP ${response.statusCode}）。',
+            kind: ApiErrorKind.format,
+          );
+        }
+        if (decoded is Map) {
+          final dynamic usage = decoded['usage'];
+          if (usage is Map) {
+            usageMap = Map<String, dynamic>.from(usage);
+            if (usage['total_tokens'] is num) {
+              totalTokens = (usage['total_tokens'] as num).toInt();
+            }
+          }
+          final dynamic choices = decoded['choices'];
+          if (choices is List && choices.isNotEmpty && choices.first is Map) {
+            final dynamic message = (choices.first as Map)['message'];
+            if (message is Map) {
+              content = _contentToText(message['content']);
+              reasoning = _contentToText(
+                message['reasoning_content'] ?? message['reasoning'],
+              );
+            }
+          }
+        }
+        if (content.trim().isEmpty) {
+          throw ApiException('服务器回了空内容。', kind: ApiErrorKind.format);
+        }
+        onProgress(content, reasoning);
+        return ChatResult(
+          content: content.trim(),
+          reasoning: reasoning.trim(),
+          totalTokens: totalTokens,
+          usage: usageMap,
+        );
+      }
+
+      String pending = '';
+      bool sawDone = false;
+      // Idle fallback: content received but gateway keeps connection open
+      // without [DONE] -> finish after 180s of silence. Long thinking
+      // (tool calls, reasoning) can go quiet well past 30s; a short idle
+      // timeout here was killing the connection mid-thought.
+      await for (final String chunk in response
+          .transform(utf8.decoder)
+          .timeout(
+            const Duration(seconds: 300),
+            onTimeout: (EventSink<String> sink) {
+              if (content.trim().isEmpty && reasoning.trim().isEmpty) {
+                sink.addError(
+                  ApiException('等待超时，可继续等待或重试。', kind: ApiErrorKind.timeout),
+                );
+              }
+              sink.close();
+            },
+          )) {
+        cancellation.throwIfCancelled();
+        if (DateTime.now().isAfter(deadline)) {
+          throw ApiException('等待超时，可继续等待或重试。', kind: ApiErrorKind.timeout);
+        }
+        pending += chunk;
+        while (true) {
+          final int newline = pending.indexOf('\n');
+          if (newline < 0) break;
+          final String line = pending.substring(0, newline).trim();
+          pending = pending.substring(newline + 1);
+          if (!line.startsWith('data:')) continue;
+          final String data = line.substring(5).trim();
+          if (data.isEmpty) continue;
+          if (data == '[DONE]') {
+            sawDone = true;
+            break;
+          }
+          dynamic decoded;
+          try {
+            decoded = jsonDecode(data);
+          } on FormatException {
+            continue;
+          }
+          if (decoded is! Map) continue;
+          final dynamic usage = decoded['usage'];
+          if (usage is Map) {
+            usageMap = Map<String, dynamic>.from(usage);
+            if (usage['total_tokens'] is num) {
+              totalTokens = (usage['total_tokens'] as num).toInt();
+            }
+          }
+          final dynamic choices = decoded['choices'];
+          if (choices is List && choices.isNotEmpty && choices.first is Map) {
+            final dynamic delta =
+                (choices.first as Map)['delta'] ??
+                (choices.first as Map)['message'];
+            if (delta is Map) {
+              final String contentDelta = _contentToText(delta['content']);
+              final String reasoningDelta = _contentToText(
+                delta['reasoning_content'] ?? delta['reasoning'],
+              );
+              if (contentDelta.isNotEmpty) content += contentDelta;
+              if (reasoningDelta.isNotEmpty) reasoning += reasoningDelta;
+              if (contentDelta.isNotEmpty || reasoningDelta.isNotEmpty) {
+                onProgress(content, reasoning);
+              }
+            }
+          }
+        }
+        if (sawDone) break;
+      }
+      cancellation.throwIfCancelled();
+      if (content.trim().isEmpty) {
+        throw ApiException('服务器回了空内容。', kind: ApiErrorKind.format);
+      }
+      return ChatResult(
+        content: content.trim(),
+        reasoning: reasoning.trim(),
+        totalTokens: totalTokens,
+      );
+    } on ApiException {
+      rethrow;
+    } catch (e) {
+      if (cancellation.cancelled) {
+        throw ApiException('已取消等待。', kind: ApiErrorKind.cancelled);
+      }
+      if (e is TimeoutException) {
+        throw ApiException('等待超时，可继续等待或重试。', kind: ApiErrorKind.timeout);
+      }
+      if (e is SocketException) {
+        throw ApiException(
+          '连接不上服务器：${e.message}。检查网络，或服务器是否开机。',
+          kind: ApiErrorKind.connection,
+        );
+      }
+      if (e is HandshakeException) {
+        throw ApiException(
+          '连接不上服务器：HTTPS 握手失败（${e.message}）。',
+          kind: ApiErrorKind.connection,
+        );
+      }
+      if (e is HttpException) {
+        throw ApiException(
+          '连接不上服务器：${e.message}。检查网络，或服务器是否开机。',
+          kind: ApiErrorKind.connection,
+        );
+      }
+      rethrow;
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+
+  // ---- Persistent server jobs -------------------------------------------
+  // The request runs on the server to completion even if the app is
+  // killed; the app only polls. This replaces the fragile long-lived
+  // stream (connection aborts on long tasks) and lets a relaunch resume
+  // the "thinking" state and pick up the result.
+  static Uri _jobsUri(String rawBase, [String? id]) {
+    String base = _trimBase(rawBase);
+    if (base.endsWith('/v1/chat/completions')) {
+      base = base.substring(0, base.length - '/v1/chat/completions'.length);
+    } else if (base.endsWith('/v1')) {
+      base = base.substring(0, base.length - '/v1'.length);
+    }
+    return Uri.parse('$base/jobs${id == null ? '' : '/$id'}');
+  }
+
+  static Future<(int, dynamic)> _jobRequest(
+    String method,
+    Uri uri, [
+    Map<String, dynamic>? body,
+  ]) async {
+    final HttpClient client = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 15);
+    try {
+      final HttpClientRequest request = await client
+          .openUrl(method, uri)
+          .timeout(const Duration(seconds: 20));
+      request.headers.set(HttpHeaders.acceptHeader, 'application/json');
+      request.headers.set(HttpHeaders.authorizationHeader, _serverFilesAuth);
+      if (body != null) {
+        final List<int> bytes = utf8.encode(jsonEncode(body));
+        request.headers.contentType = ContentType.json;
+        request.headers.contentLength = bytes.length;
+        request.add(bytes);
+      }
+      final HttpClientResponse response = await request.close().timeout(
+        const Duration(seconds: 30),
+      );
+      final String text = await response
+          .transform(utf8.decoder)
+          .join()
+          .timeout(const Duration(seconds: 30));
+      dynamic decoded;
+      if (text.trim().isNotEmpty) {
+        try {
+          decoded = jsonDecode(text);
+        } on FormatException {
+          decoded = null;
+        }
+      }
+      return (response.statusCode, decoded);
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  static Future<void> cancelJob(AppSettings settings, String jobId) async {
+    try {
+      await _jobRequest('DELETE', _jobsUri(settings.baseUrl, jobId));
+    } catch (_) {}
+  }
+
+  /// Submit (idempotent by [jobId]) then poll until done. Network drops
+  /// while polling are tolerated: the job keeps running server-side.
+  /// Throws [JobUnsupported] when the server has no /jobs endpoint, so
+  /// the caller can fall back to the legacy stream.
+  static Future<ChatResult> chatViaJob({
+    required AppSettings settings,
+    required List<Map<String, dynamic>> messages,
+    required ChatCancellation cancellation,
+    required void Function(String content, String reasoning,
+            [List<String> activity, int serverUpdatedAt])
+        onProgress,
+    required String jobId,
+    bool resumeOnly = false,
+  }) async {
+    final Uri jobsUri = _jobsUri(settings.baseUrl);
+    if (!jobsUri.hasScheme || jobsUri.host.isEmpty) throw JobUnsupported();
+    if (!resumeOnly) {
+      final DateTime submitDeadline = DateTime.now().add(
+        const Duration(minutes: 3),
+      );
+      while (true) {
+        cancellation.throwIfCancelled();
+        try {
+          final (int code, dynamic decoded) = await _jobRequest(
+            'POST',
+            jobsUri,
+            <String, dynamic>{
+              'id': jobId,
+              'model': settings.model,
+              'messages': messages,
+            },
+          );
+          if (code == 200 || code == 201) break;
+          if (code == 400) {
+            throw ApiException('服务器拒绝了任务（HTTP 400）。', kind: ApiErrorKind.http);
+          }
+          // 404/405/401/403/501: no job service on this server.
+          throw JobUnsupported();
+        } on JobUnsupported {
+          rethrow;
+        } on ApiException {
+          rethrow;
+        } catch (_) {
+          if (DateTime.now().isAfter(submitDeadline)) {
+            throw ApiException(
+              '连接不上服务器。检查网络，或服务器是否开机。',
+              kind: ApiErrorKind.connection,
+            );
+          }
+          await Future<void>.delayed(const Duration(seconds: 3));
+        }
+      }
+    }
+    final Uri jobUri = _jobsUri(settings.baseUrl, jobId);
+    final DateTime deadline = DateTime.now().add(const Duration(minutes: 60));
+    int notFoundCount = 0;
+    while (true) {
+      if (cancellation.cancelled) {
+        unawaited(cancelJob(settings, jobId));
+        throw ApiException('已取消等待。', kind: ApiErrorKind.cancelled);
+      }
+      if (DateTime.now().isAfter(deadline)) {
+        throw ApiException('等待超时，可继续等待或重试。', kind: ApiErrorKind.timeout);
+      }
+      try {
+        final (int code, dynamic decoded) = await _jobRequest('GET', jobUri);
+        if (code == 404) {
+          // Job record gone (server cleaned / never created). Give the
+          // submit a brief grace period, then surface as interrupted.
+          notFoundCount++;
+          if (notFoundCount >= 3) {
+            throw ApiException(
+              '服务器上找不到这个任务，可能已被清理。',
+              kind: ApiErrorKind.connection,
+            );
+          }
+        } else if (code == 200 && decoded is Map && decoded['job'] is Map) {
+          notFoundCount = 0;
+          final Map<dynamic, dynamic> job = decoded['job'] as Map;
+          final String content = (job['content'] ?? '').toString();
+          final String reasoning = (job['reasoning'] ?? '').toString();
+          final List<String> activity = job['activity'] is List
+              ? (job['activity'] as List)
+                  .map((dynamic e) => e is Map
+                      ? '${e['time'] ?? ''} ${e['text'] ?? ''}'.trim()
+                      : e.toString())
+                  .where((String e) => e.isNotEmpty)
+                  .toList()
+              : <String>[];
+          final int updatedAt = (job['updated_at'] as num?)?.toInt() ?? 0;
+          onProgress(content, reasoning, activity, updatedAt);
+          final String status = (job['status'] ?? '').toString();
+          if (status == 'done') {
+            if (content.trim().isEmpty) {
+              throw ApiException('服务器回了空内容。', kind: ApiErrorKind.format);
+            }
+            Map<String, dynamic>? usageMap;
+            int? totalTokens;
+            if (job['usage'] is Map) {
+              usageMap = Map<String, dynamic>.from(job['usage'] as Map);
+              if (usageMap['total_tokens'] is num) {
+                totalTokens = (usageMap['total_tokens'] as num).toInt();
+              }
+            }
+            return ChatResult(
+              content: content.trim(),
+              reasoning: reasoning.trim(),
+              totalTokens: totalTokens,
+              usage: usageMap,
+            );
+          }
+          if (status == 'error') {
+            final String err = (job['error'] ?? '').toString();
+            throw ApiException(
+              err.isEmpty ? '服务器任务失败。' : '服务器任务失败：$err',
+              kind: ApiErrorKind.http,
+            );
+          }
+          if (status == 'cancelled') {
+            throw ApiException('已取消等待。', kind: ApiErrorKind.cancelled);
+          }
+        }
+        // Other codes / malformed: treat as transient, keep polling.
+      } on ApiException {
+        rethrow;
+      } catch (_) {
+        // Network drop while polling: job still runs server-side.
+      }
+      await Future<void>.delayed(const Duration(seconds: 2));
+    }
+  }
+
+  static Future<List<String>> fetchModels({
+    required String baseUrl,
+    required String apiKey,
+  }) async {
+    final dynamic decoded = await _requestJson(
+      uri: modelsUri(baseUrl),
+      apiKey: apiKey,
+      timeout: const Duration(seconds: 30),
+    );
+    if (decoded is! Map || decoded['data'] is! List) {
+      throw ApiException('模型列表返回格式不正确。');
+    }
+    final List<String> ids = <String>[];
+    for (final dynamic item in decoded['data'] as List) {
+      if (item is Map && item['id'] != null) {
+        final String id = item['id'].toString().trim();
+        if (id.isNotEmpty && !ids.contains(id)) ids.add(id);
+      }
+    }
+    ids.sort();
+    return ids;
+  }
+
+  static Future<String> fetchBalance(String apiKey) async {
+    final dynamic decoded = await _requestJson(
+      uri: Uri.parse('https://api.deepseek.com/user/balance'),
+      apiKey: apiKey,
+      timeout: const Duration(seconds: 20),
+    );
+    if (decoded is! Map || decoded['balance_infos'] is! List) {
+      throw ApiException('余额返回格式不正确。');
+    }
+    final List<dynamic> infos = decoded['balance_infos'] as List<dynamic>;
+    if (infos.isEmpty || infos.first is! Map) {
+      throw ApiException('没有查到余额信息。');
+    }
+    final Map<dynamic, dynamic> info = infos.first as Map<dynamic, dynamic>;
+    final String currency = (info['currency'] ?? 'CNY').toString();
+    final String symbol = currency == 'CNY' ? '¥' : '$currency ';
+    return '$symbol${info['total_balance'] ?? '?'}';
+  }
+
+  static String get _serverFilesAuth =>
+      'Basic ${base64Encode(utf8.encode('$gFilesUser:$gFilesPass'))}';
+
+  static String get serverFilesAuth => _serverFilesAuth;
+
+  static Uri serverFileUri(String name) => _serverFileUri(name);
+
+  static Future<List<ServerFile>> fetchServerFiles() async {
+    final HttpClient client = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 20);
+    try {
+      final HttpClientRequest request = await client
+          .getUrl(Uri.parse(gFilesUrl))
+          .timeout(const Duration(seconds: 30));
+      request.headers.set(HttpHeaders.acceptHeader, 'application/json');
+      request.headers.set(HttpHeaders.authorizationHeader, _serverFilesAuth);
+      final HttpClientResponse response = await request.close().timeout(
+        const Duration(seconds: 30),
+      );
+      final String text = await response
+          .transform(utf8.decoder)
+          .join()
+          .timeout(const Duration(seconds: 30));
+      if (response.statusCode == 401 || response.statusCode == 403) {
+        throw ApiException(
+          '服务器文件列表无权访问（HTTP ${response.statusCode}），请检查服务器下载口权限。',
+        );
+      }
+      if (response.statusCode < 200 || response.statusCode >= 300) {
+        throw ApiException('服务器文件列表请求失败（HTTP ${response.statusCode}）。');
+      }
+      final dynamic decoded = jsonDecode(text);
+      dynamic rawItems = decoded;
+      if (decoded is Map) {
+        rawItems = decoded['items'] ?? decoded['files'] ?? decoded['entries'];
+      }
+      if (rawItems is! List) {
+        throw ApiException('服务器文件列表返回格式不正确。');
+      }
+      final List<ServerFile> files = <ServerFile>[];
+      for (final dynamic item in rawItems) {
+        if (item is! Map) continue;
+        final String name = (item['name'] ?? '').toString();
+        if (name.isEmpty || name == '.' || name == '..') continue;
+        final bool isDirectory =
+            item['is_dir'] == true ||
+            item['isDir'] == true ||
+            item['type']?.toString() == 'directory';
+        final String rawUrl = (item['url'] ?? '').toString();
+        final Uri url = rawUrl.isEmpty
+            ? Uri.parse(gFilesUrl).resolve(Uri.encodeComponent(name))
+            : Uri.parse(gFilesUrl).resolve(rawUrl);
+        final dynamic rawSize = item['size'];
+        final int size = rawSize is num
+            ? rawSize.toInt()
+            : int.tryParse(rawSize?.toString() ?? '') ?? 0;
+        final dynamic rawTime =
+            item['mod_time'] ??
+            item['modified'] ??
+            item['time'] ??
+            item['mtime'];
+        DateTime? modified;
+        if (rawTime is num) {
+          final int value = rawTime.toInt();
+          modified = DateTime.fromMillisecondsSinceEpoch(
+            value > 100000000000 ? value : value * 1000,
+          );
+        } else if (rawTime != null) {
+          modified = DateTime.tryParse(rawTime.toString());
+        }
+        files.add(
+          ServerFile(
+            name: name,
+            url: url,
+            size: size,
+            modified: modified,
+            isDirectory: isDirectory,
+          ),
+        );
+      }
+      files.sort((a, b) {
+        if (a.isDirectory != b.isDirectory) return a.isDirectory ? -1 : 1;
+        return a.name.toLowerCase().compareTo(b.name.toLowerCase());
+      });
+      return files;
+    } on ApiException {
+      rethrow;
+    } on TimeoutException {
+      throw ApiException('服务器文件列表请求超时。', kind: ApiErrorKind.timeout);
+    } on SocketException catch (e) {
+      throw ApiException(
+        '连接不上服务器文件下载口：${e.message}',
+        kind: ApiErrorKind.connection,
+      );
+    } on FormatException {
+      throw ApiException('服务器文件列表返回了看不懂的内容。');
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  static Future<List<int>> downloadServerFile(ServerFile file) async {
+    final HttpClient client = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 20);
+    try {
+      final HttpClientRequest request = await client
+          .getUrl(file.url)
+          .timeout(const Duration(seconds: 30));
+      request.headers.set(HttpHeaders.authorizationHeader, _serverFilesAuth);
+      final HttpClientResponse response = await request.close().timeout(
+        const Duration(seconds: 180),
+      );
+      final List<int> bytes = await response
+          .fold<List<int>>(<int>[], (List<int> all, List<int> chunk) {
+            all.addAll(chunk);
+            return all;
+          })
+          .timeout(const Duration(minutes: 5));
+      if (response.statusCode < 200 || response.statusCode >= 300) {
+        throw ApiException('下载失败（HTTP ${response.statusCode}）。');
+      }
+      return bytes;
+    } on ApiException {
+      rethrow;
+    } on TimeoutException {
+      throw ApiException('下载超时，请重试。', kind: ApiErrorKind.timeout);
+    } on SocketException catch (e) {
+      throw ApiException(
+        '下载时连接不上服务器：${e.message}',
+        kind: ApiErrorKind.connection,
+      );
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  static Uri _serverFileUri(String name) =>
+      Uri.parse(gFilesUrl).resolve(Uri.encodeComponent(name));
+
+  static Future<void> uploadServerFile(String name, List<int> bytes) async {
+    final HttpClient client = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 20);
+    try {
+      final HttpClientRequest request = await client
+          .openUrl('PUT', _serverFileUri(name))
+          .timeout(const Duration(seconds: 30));
+      request.headers.set(HttpHeaders.authorizationHeader, _serverFilesAuth);
+      request.headers.contentLength = bytes.length;
+      request.add(bytes);
+      final HttpClientResponse response = await request.close().timeout(
+        const Duration(minutes: 5),
+      );
+      await response.drain<void>();
+      if (response.statusCode < 200 || response.statusCode >= 300) {
+        throw ApiException('上传失败（HTTP ${response.statusCode}）。');
+      }
+    } on ApiException {
+      rethrow;
+    } on TimeoutException {
+      throw ApiException('上传超时，请重试。', kind: ApiErrorKind.timeout);
+    } on SocketException catch (e) {
+      throw ApiException('上传时连接不上服务器：${e.message}', kind: ApiErrorKind.connection);
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  static Future<void> deleteServerFile(String name) async {
+    final HttpClient client = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 20);
+    try {
+      final HttpClientRequest request = await client
+          .openUrl('DELETE', _serverFileUri(name))
+          .timeout(const Duration(seconds: 30));
+      request.headers.set(HttpHeaders.authorizationHeader, _serverFilesAuth);
+      final HttpClientResponse response = await request.close().timeout(
+        const Duration(seconds: 30),
+      );
+      await response.drain<void>();
+      if (response.statusCode < 200 || response.statusCode >= 300) {
+        throw ApiException('删除失败（HTTP ${response.statusCode}）。');
+      }
+    } on ApiException {
+      rethrow;
+    } on TimeoutException {
+      throw ApiException('删除超时，请重试。', kind: ApiErrorKind.timeout);
+    } on SocketException catch (e) {
+      throw ApiException('删除时连接不上服务器：${e.message}', kind: ApiErrorKind.connection);
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  static Future<double?> fetchBalanceValue(String apiKey) async {
+    final dynamic decoded = await _requestJson(
+      uri: Uri.parse('https://api.deepseek.com/user/balance'),
+      apiKey: apiKey,
+      timeout: const Duration(seconds: 20),
+    );
+    if (decoded is Map && decoded['balance_infos'] is List) {
+      final List<dynamic> infos = decoded['balance_infos'] as List<dynamic>;
+      if (infos.isNotEmpty && infos.first is Map) {
+        return double.tryParse(
+          (infos.first as Map)['total_balance']?.toString() ?? '',
+        );
+      }
+    }
+    return null;
+  }
+
+  static Uri _serverRootUri(String path) =>
+      Uri.parse(gFilesUrl).resolve(path);
+
+  static Future<dynamic> _basicJson(
+    String method,
+    String path, [
+    Map<String, dynamic>? body,
+  ]) async {
+    final HttpClient client = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 20);
+    try {
+      final HttpClientRequest request = await client
+          .openUrl(method, _serverRootUri(path))
+          .timeout(const Duration(seconds: 30));
+      request.headers.set(HttpHeaders.acceptHeader, 'application/json');
+      request.headers.set(HttpHeaders.authorizationHeader, _serverFilesAuth);
+      if (body != null) {
+        final List<int> bytes = utf8.encode(jsonEncode(body));
+        request.headers.contentType = ContentType.json;
+        request.headers.contentLength = bytes.length;
+        request.add(bytes);
+      }
+      final HttpClientResponse response = await request.close().timeout(
+        const Duration(seconds: 30),
+      );
+      final String text = await response
+          .transform(utf8.decoder)
+          .join()
+          .timeout(const Duration(seconds: 30));
+      if (response.statusCode < 200 || response.statusCode >= 300) {
+        throw ApiException('服务器请求失败（HTTP ${response.statusCode}）。');
+      }
+      return text.trim().isEmpty ? null : jsonDecode(text);
+    } on ApiException {
+      rethrow;
+    } on SocketException catch (e) {
+      throw ApiException('连接不上服务器：${e.message}', kind: ApiErrorKind.connection);
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  static Future<List<Map<String, dynamic>>> fetchTasks() async {
+    final dynamic decoded = await _basicJson('GET', '/tasks');
+    final List<Map<String, dynamic>> out = <Map<String, dynamic>>[];
+    if (decoded is Map && decoded['tasks'] is List) {
+      for (final dynamic t in decoded['tasks'] as List) {
+        if (t is Map) out.add(Map<String, dynamic>.from(t));
+      }
+    }
+    return out;
+  }
+
+  static Future<void> saveTask(Map<String, dynamic> task) async {
+    await _basicJson('POST', '/tasks', task);
+  }
+
+  static Future<void> deleteTask(String id) async {
+    await _basicJson('DELETE', '/tasks/$id');
+  }
+
+  static Future<List<Map<String, dynamic>>> fetchNotifications() async {
+    final dynamic decoded = await _basicJson('GET', '/notifications');
+    final List<Map<String, dynamic>> out = <Map<String, dynamic>>[];
+    if (decoded is Map && decoded['notifications'] is List) {
+      for (final dynamic n in decoded['notifications'] as List) {
+        if (n is Map) out.add(Map<String, dynamic>.from(n));
+      }
+    }
+    return out;
+  }
+
+  static Future<void> deleteNotification(String id) async {
+    await _basicJson('DELETE', '/notifications/$id');
+  }
+
+  static Future<Map<String, dynamic>> fetchServerStatus() async {
+    final HttpClient client = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 20);
+    try {
+      final Uri uri = Uri.parse(gFilesUrl).resolve('/status');
+      final HttpClientRequest request = await client
+          .getUrl(uri)
+          .timeout(const Duration(seconds: 20));
+      request.headers.set(HttpHeaders.acceptHeader, 'application/json');
+      request.headers.set(HttpHeaders.authorizationHeader, _serverFilesAuth);
+      final HttpClientResponse response = await request.close().timeout(
+        const Duration(seconds: 20),
+      );
+      final String text = await response
+          .transform(utf8.decoder)
+          .join()
+          .timeout(const Duration(seconds: 20));
+      if (response.statusCode < 200 || response.statusCode >= 300) {
+        throw ApiException('拉不到服务器状态（HTTP ${response.statusCode}）。');
+      }
+      final dynamic decoded = jsonDecode(text);
+      if (decoded is! Map) throw ApiException('服务器返回了看不懂的内容。');
+      return Map<String, dynamic>.from(decoded);
+    } on ApiException {
+      rethrow;
+    } on TimeoutException {
+      throw ApiException('拉服务器状态超时。', kind: ApiErrorKind.timeout);
+    } on SocketException catch (e) {
+      throw ApiException('连接不上服务器：${e.message}', kind: ApiErrorKind.connection);
+    } on FormatException {
+      throw ApiException('服务器返回了看不懂的内容。');
+    } finally {
+      client.close(force: true);
+    }
+  }
+}
+
+class ServerFile {
+  ServerFile({
+    required this.name,
+    required this.url,
+    required this.size,
+    required this.modified,
+    required this.isDirectory,
+  });
+
+  final String name;
+  final Uri url;
+  final int size;
+  final DateTime? modified;
+  final bool isDirectory;
+}
+
+class StoredFile {
+  StoredFile({required this.file, required this.size, required this.modified});
+  final File file;
+  final int size;
+  final DateTime modified;
+  String get name => file.uri.pathSegments.last;
+}
+
+class FileLibrary {
+  static Future<Directory> directory() async {
+    final Directory docs = await getApplicationDocumentsDirectory();
+    final Directory dir = Directory('${docs.path}/files');
+    if (!await dir.exists()) {
+      await dir.create(recursive: true);
+    }
+    return dir;
+  }
+
+  static Future<List<StoredFile>> list() async {
+    final Directory dir = await directory();
+    final List<StoredFile> result = <StoredFile>[];
+    await for (final FileSystemEntity entity in dir.list(followLinks: false)) {
+      if (entity is File) {
+        final FileStat stat = await entity.stat();
+        result.add(
+          StoredFile(file: entity, size: stat.size, modified: stat.modified),
+        );
+      }
+    }
+    result.sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+    return result;
+  }
+
+  static String sanitizeName(String raw, {bool addTxtIfNoExtension = false}) {
+    String name = raw.trim().replaceAll(RegExp(r'[/\\]'), '_');
+    if (name.isEmpty) name = '未命名';
+    if (addTxtIfNoExtension && !name.contains('.')) {
+      name = '$name.txt';
+    }
+    return name;
+  }
+
+  static Future<File> uniqueFile(String rawName) async {
+    final Directory dir = await directory();
+    final String name = sanitizeName(rawName);
+    File candidate = File('${dir.path}/$name');
+    if (!await candidate.exists()) return candidate;
+    final int dot = name.lastIndexOf('.');
+    final String stem = dot > 0 ? name.substring(0, dot) : name;
+    final String ext = dot > 0 ? name.substring(dot) : '';
+    int index = 1;
+    while (await candidate.exists()) {
+      candidate = File('${dir.path}/$stem ($index)$ext');
+      index++;
+    }
+    return candidate;
+  }
+
+  static Future<File> saveText(String name, String content) async {
+    final Directory dir = await directory();
+    final File file = File('${dir.path}/${sanitizeName(name)}');
+    await file.writeAsString(content, encoding: utf8, flush: true);
+    return file;
+  }
+
+  static Future<File> saveReply(String content) async {
+    final DateTime now = DateTime.now();
+    String two(int value) => value.toString().padLeft(2, '0');
+    final String name =
+        'hermes-${now.year}${two(now.month)}${two(now.day)}-${two(now.hour)}${two(now.minute)}${two(now.second)}.md';
+    final File file = await uniqueFile(name);
+    await file.writeAsString(content, encoding: utf8, flush: true);
+    return file;
+  }
+
+  static Future<File> importBytes(String name, List<int> bytes) async {
+    final File file = await uniqueFile(name);
+    await file.writeAsBytes(bytes, flush: true);
+    return file;
+  }
+
+  static Future<String> readText(File file) async {
+    final List<int> bytes = await file.readAsBytes();
+    return utf8.decode(bytes, allowMalformed: true);
+  }
+}
+
+class _RequestState {
+  _RequestState(this.cancellation, {DateTime? startedAt, this.jobId = ''})
+    : startedAt = startedAt ?? DateTime.now();
+
+  final ChatCancellation cancellation;
+  final DateTime startedAt;
+  final String jobId;
+  bool hasContent = false;
+  List<String> activity = <String>[]; // 服务器实时动作记录（带时间）
+  int serverUpdatedAt = 0; // 服务器最后有动静的时刻（epoch 秒）
+}
+
+class HomePage extends StatefulWidget {
+  const HomePage({super.key, required this.dark, required this.onToggleDark});
+
+  final bool dark;
+  final Future<void> Function() onToggleDark;
+
+  @override
+  State<HomePage> createState() => _HomePageState();
+}
+
+class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
+  AppSettings _settings = AppSettings.defaults();
+  bool _loading = true;
+  int _tab = 0;
+  bool _portalWeb = false; // 入口网页全屏模式：隐藏顶栏
+  String _status = '';
+  String _balanceText = '余额 …';
+  List<Conversation> _conversations = <Conversation>[];
+  String _currentConversationId = '';
+  // In-flight requests keyed by conversation id: each conversation has
+  // its own sending/streaming state, switching or creating a side chat
+  // never inherits another conversation's "thinking" state.
+  final Map<String, _RequestState> _requests = <String, _RequestState>{};
+  Timer? _waitTimer;
+
+  bool get _busy => _requests.containsKey(_currentConversationId);
+  _RequestState? get _currentRequest => _requests[_currentConversationId];
+  DateTime _lastPersistAt = DateTime.fromMillisecondsSinceEpoch(0);
+
+  Conversation get _conversation {
+    for (final Conversation c in _conversations) {
+      if (c.id == _currentConversationId) return c;
+    }
+    if (_conversations.isEmpty) {
+      final Conversation fresh = Conversation.fresh();
+      _conversations = <Conversation>[fresh];
+      _currentConversationId = fresh.id;
+      return fresh;
+    }
+    _currentConversationId = _conversations.first.id;
+    return _conversations.first;
+  }
+
+  List<ChatMessage> get _displayMessages => _conversation.displayMessages;
+  List<Map<String, String>> get _apiMessages => _conversation.apiMessages;
+  int get _usedTokens => _conversation.usedTokens;
+  String get _lastFailedText => _conversation.lastFailedText;
+  List<Conversation> get _sortedConversations {
+    final List<Conversation> list = List<Conversation>.from(_conversations);
+    list.sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+    return list;
+  }
+
+  final TextEditingController _inputController = TextEditingController();
+  final ScrollController _chatScrollController = ScrollController();
+  List<StoredFile> _files = <StoredFile>[];
+  bool _filesLoading = false;
+  List<ServerFile> _serverFiles = <ServerFile>[];
+  bool _serverFilesLoading = false;
+  String _serverFilesError = '';
+  final Set<String> _downloadingServerFiles = <String>{};
+  final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
+  List<String> _quickCommands = <String>['查服务器状态', '帮我做个PPT', '今日新闻'];
+  bool _autoSpeak = false;
+  double? _balanceValue;
+  double _balanceThreshold = 5;
+  bool _listening = false;
+  String _speechStatus = '';
+  StreamSubscription<dynamic>? _speechSub;
+  Timer? _notifTimer;
+  bool _pollingNotifs = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _initialize();
+  }
+
+  @override
+  void dispose() {
+    _waitTimer?.cancel();
+    _notifTimer?.cancel();
+    _speechSub?.cancel();
+    WidgetsBinding.instance.removeObserver(this);
+    _inputController.dispose();
+    _chatScrollController.dispose();
+    super.dispose();
+  }
+
+  @override
+  bool _appResumed = true;
+  DateTime _lastBalanceAt = DateTime.fromMillisecondsSinceEpoch(0);
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _appResumed = state == AppLifecycleState.resumed;
+    if (_appResumed) {
+      // 余额 5 分钟内不重复查，省电省流量。
+      if (DateTime.now().difference(_lastBalanceAt) >
+          const Duration(minutes: 5)) {
+        unawaited(_refreshBalance());
+      }
+      unawaited(_pollNotifications());
+    }
+  }
+
+  Future<void> _initialize() async {
+    try {
+      final AppSettings settings = await AppSettings.load();
+      final loaded = await ConversationStore.load();
+      if (!mounted) return;
+      setState(() {
+        _settings = settings;
+        _conversations = loaded.conversations;
+        _currentConversationId = loaded.currentId;
+        _loading = false;
+      });
+    } catch (_) {
+      // Corrupt local data must never block startup.
+      if (!mounted) return;
+      setState(() => _loading = false);
+    }
+    final SharedPreferences sp = await SharedPreferences.getInstance();
+    if (!(sp.getBool('setup_done') ?? false) &&
+        (sp.getString('base_url') ?? '').isEmpty &&
+        mounted) {
+      await Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => SetupWizardPage(
+            onDone: () => Navigator.of(context).pop(),
+          ),
+        ),
+      );
+      _settings = await AppSettings.load();
+      if (mounted) setState(() {});
+    }
+    unawaited(_restorePendingJobs());
+    unawaited(_refreshFiles());
+    unawaited(_refreshServerFiles());
+    unawaited(_refreshBalance());
+    unawaited(_loadLocalPrefs());
+    // Non-critical: defer notification/WorkManager setup well past the
+    // first frames so a failure there can never look like a launch crash.
+    unawaited(
+      Future<void>.delayed(const Duration(seconds: 3), _setupNotifications),
+    );
+    unawaited(_pollNotifications());
+    _notifTimer = Timer.periodic(
+      const Duration(seconds: 60),
+      (_) => unawaited(_pollNotifications()),
+    );
+    _listenSpeechEvents();
+    _scrollChatToBottom(force: true);
+  }
+
+  Future<void> _persistConversations({bool force = false}) async {
+    final DateTime now = DateTime.now();
+    if (!force && now.difference(_lastPersistAt) < const Duration(seconds: 2)) {
+      return;
+    }
+    _lastPersistAt = now;
+    try {
+      await ConversationStore.save(_conversations, _currentConversationId);
+    } catch (_) {}
+  }
+
+  String get _balanceKey {
+    if (gProvider != 'DeepSeek') return '';
+    if (_settings.baseUrl.contains('api.deepseek.com')) {
+      return _settings.apiKey.trim();
+    }
+    return _settings.deepSeekKey.trim();
+  }
+
+  Future<void> _refreshBalance() async {
+    final String key = _balanceKey;
+    if (key.isEmpty) {
+      if (mounted) {
+        setState(() => _balanceText = '余额 未设置');
+      }
+      return;
+    }
+    _lastBalanceAt = DateTime.now();
+    if (mounted) setState(() => _balanceText = '余额 查询中…');
+    try {
+      final String balance = await ApiClient.fetchBalance(key);
+      final double? value = await ApiClient.fetchBalanceValue(key);
+      if (mounted) {
+        setState(() {
+          _balanceText = '余额 $balance（点我刷新）';
+          _balanceValue = value;
+        });
+      }
+      if (value != null && value < 5) unawaited(_warnLowBalance(value));
+    } catch (_) {
+      if (mounted) setState(() => _balanceText = '余额查询失败（点我重试）');
+    }
+  }
+
+  Future<void> _loadLocalPrefs() async {
+    try {
+      await _loadLocalPrefsInner();
+    } catch (_) {}
+  }
+
+  Future<void> _loadLocalPrefsInner() async {
+    final SharedPreferences prefs = await SharedPreferences.getInstance();
+    final List<String>? quick = prefs.getStringList('quick_commands');
+    if (!mounted) return;
+    setState(() {
+      if (quick != null && quick.isNotEmpty) _quickCommands = quick;
+      _autoSpeak = prefs.getBool('auto_speak') ?? false;
+      _balanceThreshold = prefs.getDouble('balance_threshold') ?? 5;
+    });
+  }
+
+  Future<void> _saveQuickCommands() async {
+    final SharedPreferences prefs = await SharedPreferences.getInstance();
+    await prefs.setStringList('quick_commands', _quickCommands);
+  }
+
+  static const MethodChannel _notifyChannel = MethodChannel('hermes/notify');
+
+  Future<void> _setupNotifications() async {
+    try {
+      await _notifyChannel.invokeMethod<bool>('setup', <String, String>{
+        'base': _settings.baseUrl,
+        'user': gFilesUser,
+        'pass': gFilesPass,
+      });
+    } catch (_) {}
+  }
+
+  Future<void> _showSystemNotification(String title, String body) async {
+    try {
+      await _notifyChannel.invokeMethod<bool>('show', <String, dynamic>{
+        'id': DateTime.now().millisecondsSinceEpoch ~/ 1000 % 100000,
+        'title': title,
+        'body': body,
+      });
+    } catch (_) {}
+  }
+
+  Future<void> _warnLowBalance(double value) async {
+    final SharedPreferences prefs = await SharedPreferences.getInstance();
+    final DateTime now = DateTime.now();
+    final String today = '${now.year}-${now.month}-${now.day}';
+    if (prefs.getString('balance_warned_date') == today) return;
+    await prefs.setString('balance_warned_date', today);
+    await _showSystemNotification(
+      'Hermes 余额不足',
+      'DeepSeek 余额只剩 ¥${value.toStringAsFixed(2)}，记得充值。',
+    );
+  }
+
+  /// Consume finished scheduled-task results into the current conversation.
+  Future<void> _pollNotifications() async {
+    if (_pollingNotifs || _loading || !_appResumed) return;
+    _pollingNotifs = true;
+    try {
+      final List<Map<String, dynamic>> notifs =
+          await ApiClient.fetchNotifications();
+      if (notifs.isEmpty || !mounted) return;
+      final Conversation conversation = _conversation;
+      for (final Map<String, dynamic> n in notifs) {
+        final String body = (n['body'] ?? '').toString();
+        final String task = (n['task_content'] ?? '').toString();
+        setState(() {
+          conversation.displayMessages.add(
+            ChatMessage(
+              role: 'assistant',
+              content: '【定时任务】$task\n\n$body',
+            ),
+          );
+          conversation.apiMessages.add(<String, String>{
+            'role': 'assistant',
+            'content': '【定时任务】$task\n\n$body',
+          });
+          conversation.touch();
+        });
+        await ApiClient.deleteNotification((n['id'] ?? '').toString());
+      }
+      await _persistConversations(force: true);
+      _scrollChatToBottom();
+      _showSnack('定时任务结果已到，在对话里查看');
+    } catch (_) {
+      // Offline or server down: retry next cycle silently.
+    } finally {
+      _pollingNotifs = false;
+    }
+  }
+
+  static const MethodChannel _speechChannel = MethodChannel('hermes/speech');
+  static const EventChannel _speechEvents = EventChannel(
+    'hermes/speech_events',
+  );
+
+  void _listenSpeechEvents() {
+    _speechSub?.cancel();
+    _speechSub = _speechEvents.receiveBroadcastStream().listen(
+      (dynamic event) {
+        if (!mounted || event is! Map) return;
+        final String type = (event['type'] ?? '').toString();
+        final String text = (event['text'] ?? '').toString();
+        switch (type) {
+          case 'waiting_permission':
+            setState(() => _speechStatus = '等待麦克风权限…');
+            break;
+          case 'ready':
+            setState(() {
+              _listening = true;
+              _speechStatus = '正在听…松开结束';
+            });
+            break;
+          case 'speaking':
+            setState(() => _speechStatus = '正在听…松开结束');
+            break;
+          case 'partial':
+            setState(() {
+              _speechStatus = '识别中：$text';
+              _inputController.text = text;
+              _inputController.selection = TextSelection.collapsed(
+                offset: text.length,
+              );
+            });
+            break;
+          case 'processing':
+            setState(() => _speechStatus = '识别中…');
+            break;
+          case 'final':
+            setState(() {
+              _listening = false;
+              _speechStatus = '';
+              if (text.trim().isNotEmpty) {
+                _inputController.text = text.trim();
+                _inputController.selection = TextSelection.collapsed(
+                  offset: _inputController.text.length,
+                );
+              }
+            });
+            break;
+          case 'error':
+            setState(() {
+              _listening = false;
+              _speechStatus = '';
+            });
+            if (text.isNotEmpty) _showSnack(text);
+            break;
+        }
+      },
+      onError: (_) {},
+    );
+  }
+
+  Future<void> _startSpeech() async {
+    if (_busy) return;
+    try {
+      final bool? available = await _speechChannel.invokeMethod<bool>(
+        'available',
+      );
+      if (available != true) {
+        _showSnack('这台手机没有可用的语音识别服务，无法语音输入。');
+        return;
+      }
+      setState(() {
+        _listening = true;
+        _speechStatus = '正在启动识别…';
+      });
+      await _speechChannel.invokeMethod<bool>('start');
+    } catch (e) {
+      setState(() {
+        _listening = false;
+        _speechStatus = '';
+      });
+      _showSnack('语音输入启动失败：$e');
+    }
+  }
+
+  Future<void> _stopSpeech() async {
+    try {
+      await _speechChannel.invokeMethod<bool>('stop');
+    } catch (_) {}
+  }
+
+  int get _contextLimit {
+    final String model = _settings.model.toLowerCase();
+    if (model.contains('claude')) return 200000;
+    if (model.contains('gemini') ||
+        model.contains('deepseek') ||
+        model.contains('hermes')) {
+      return 1000000;
+    }
+    return 128000;
+  }
+
+  int get _effectiveUsedTokens {
+    if (_usedTokens > 0) return _usedTokens;
+    int estimate = 0;
+    for (final Map<String, String> message in _apiMessages) {
+      estimate += ((message['content'] ?? '').runes.length * 0.9).round() + 8;
+    }
+    return estimate;
+  }
+
+  double get _contextRatio {
+    final int limit = _contextLimit;
+    if (limit <= 0) return 0;
+    return (_effectiveUsedTokens / limit).clamp(0.0, 1.0).toDouble();
+  }
+
+  bool get _nearBottom {
+    if (!_chatScrollController.hasClients) return true;
+    final ScrollPosition pos = _chatScrollController.position;
+    return pos.maxScrollExtent - pos.pixels < 160;
+  }
+
+  void _scrollChatToBottom({bool force = false}) {
+    if (!force && !_nearBottom) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!_chatScrollController.hasClients) return;
+      _chatScrollController.jumpTo(
+        _chatScrollController.position.maxScrollExtent,
+      );
+    });
+  }
+
+  void _showSnack(String text) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(content: Text(text), duration: const Duration(seconds: 2)),
+      );
+  }
+
+  Future<void> _copyText(String text, {String message = '已复制'}) async {
+    await Clipboard.setData(ClipboardData(text: text));
+    if (!mounted) return;
+    setState(() => _status = message);
+    _showSnack(message);
+  }
+
+  static const MethodChannel _ttsChannel = MethodChannel('hermes/tts');
+  bool _speaking = false;
+
+  Future<void> _stopTts() async {
+    _speaking = false;
+    try {
+      await _ttsChannel.invokeMethod<bool>('stop');
+    } catch (_) {}
+  }
+
+  Future<void> _speak(String text, {bool toggle = false}) async {
+    if (toggle && _speaking) {
+      await _stopTts();
+      _showSnack('已停止朗读');
+      return;
+    }
+    final String clean = text
+        .replaceAll(RegExp(r'[*#`>]'), '')
+        .trim();
+    if (clean.isEmpty) return;
+    try {
+      await _stopTts();
+      final SharedPreferences prefs = await SharedPreferences.getInstance();
+      final bool? ok = await _ttsChannel.invokeMethod<bool>('speak', <String, dynamic>{
+        'text': clean.length > 2000 ? clean.substring(0, 2000) : clean,
+        'rate': prefs.getDouble('tts_rate') ?? 1.0,
+        'pitch': prefs.getDouble('tts_pitch') ?? 1.0,
+        'lang': prefs.getString('app_lang') ?? 'zh',
+      });
+      _speaking = ok == true;
+      _showSnack(ok == true ? '朗读中…点朗读按钮可停止' : '这台设备没有可用语音引擎，无法朗读');
+    } catch (_) {
+      _showSnack('这台设备没有可用语音引擎，无法朗读');
+    }
+  }
+
+  Future<void> _saveReply(String text) async {
+    try {
+      final File file = await FileLibrary.saveReply(text);
+      await _refreshFiles();
+      if (!mounted) return;
+      final String name = file.uri.pathSegments.last;
+      setState(() => _status = '已存入文件库：$name');
+      _showSnack('已存入文件库：$name');
+    } catch (e) {
+      _showSnack('存入文件库失败：$e');
+    }
+  }
+
+  void _newConversation() {
+    final Conversation fresh = Conversation.fresh();
+    setState(() {
+      _conversations.add(fresh);
+      _currentConversationId = fresh.id;
+      _status = '已新建旁聊';
+      _tab = 0;
+    });
+    unawaited(_persistConversations(force: true));
+    _scrollChatToBottom(force: true);
+  }
+
+  void _switchConversation(Conversation conversation) {
+    setState(() {
+      _currentConversationId = conversation.id;
+      _tab = 0;
+      _status = '';
+    });
+    unawaited(_persistConversations(force: true));
+    _scrollChatToBottom(force: true);
+  }
+
+  Future<void> _renameConversation(Conversation conversation) async {
+    final TextEditingController controller = TextEditingController(
+      text: conversation.title,
+    );
+    final String? result = await showDialog<String>(
+      context: context,
+      builder: (BuildContext context) => AlertDialog(
+        title: const Text('改名'),
+        content: TextField(
+          controller: controller,
+          autofocus: true,
+          decoration: const InputDecoration(hintText: '对话标题'),
+          onSubmitted: (String value) => Navigator.of(context).pop(value),
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(controller.text),
+            child: const Text('保存'),
+          ),
+        ],
+      ),
+    );
+    controller.dispose();
+    if (result == null || result.trim().isEmpty || !mounted) return;
+    setState(() {
+      conversation.customTitle = result.trim();
+      conversation.touch();
+    });
+    await _persistConversations(force: true);
+  }
+
+  Future<void> _deleteConversation(Conversation conversation) async {
+    if (_requests.containsKey(conversation.id)) {
+      _showSnack('这个对话正在等回复，先取消再删除。');
+      return;
+    }
+    final bool? confirmed = await showDialog<bool>(
+      context: context,
+      builder: (BuildContext context) => AlertDialog(
+        title: const Text('删除对话'),
+        content: Text('确定删除「${conversation.title}」吗？本地记录会一并删除。'),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('删除'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    setState(() {
+      _conversations.removeWhere((c) => c.id == conversation.id);
+      if (_conversations.isEmpty) {
+        final Conversation fresh = Conversation.fresh();
+        _conversations.add(fresh);
+        _currentConversationId = fresh.id;
+      } else if (_currentConversationId == conversation.id) {
+        _currentConversationId = _sortedConversations.first.id;
+      }
+      _tab = 0;
+    });
+    await _persistConversations(force: true);
+    _scrollChatToBottom();
+  }
+
+  Future<void> _showConversationMenu(Conversation conversation) async {
+    final String? action = await showModalBottomSheet<String>(
+      context: context,
+      builder: (BuildContext context) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            ListTile(
+              leading: const Icon(Icons.edit_outlined),
+              title: const Text('改名'),
+              onTap: () => Navigator.of(context).pop('rename'),
+            ),
+            ListTile(
+              leading: const Icon(Icons.delete_outline),
+              title: const Text('删除'),
+              onTap: () => Navigator.of(context).pop('delete'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (!mounted) return;
+    if (action == 'rename') await _renameConversation(conversation);
+    if (action == 'delete') await _deleteConversation(conversation);
+  }
+
+  String _formatConversationTime(DateTime time) {
+    final DateTime now = DateTime.now();
+    String two(int v) => v.toString().padLeft(2, '0');
+    if (time.year == now.year &&
+        time.month == now.month &&
+        time.day == now.day) {
+      return '${two(time.hour)}:${two(time.minute)}';
+    }
+    if (time.year == now.year) {
+      return '${time.month}-${time.day} ${two(time.hour)}:${two(time.minute)}';
+    }
+    return '${time.year}-${time.month}-${time.day}';
+  }
+
+  void _recordUsage(Conversation conversation, ChatResult result) {
+    final Map<String, dynamic>? usage = result.usage;
+    if (result.totalTokens != null) {
+      conversation.usedTokens = result.totalTokens!;
+    }
+    if (usage == null) return;
+    conversation.lastUsage = usage;
+    conversation.usageRequests += 1;
+    conversation.usagePrompt += (usage['prompt_tokens'] as num?)?.toInt() ?? 0;
+    conversation.usageCompletion +=
+        (usage['completion_tokens'] as num?)?.toInt() ?? 0;
+    final int cached = cachedTokensOf(usage);
+    if (cached >= 0) {
+      conversation.usageCachedKnown = true;
+      conversation.usageCached += cached;
+    }
+  }
+
+  /// At 85% of the context limit, fold old messages into an extractive
+  /// summary, keeping the most recent 6 api messages.
+  bool _maybeCompact(Conversation conversation) {
+    final int limit = _contextLimit;
+    final int used = conversation.usedTokens > 0
+        ? conversation.usedTokens
+        : _effectiveUsedTokens;
+    if (used < limit * 0.85 || conversation.apiMessages.length <= 8) {
+      return false;
+    }
+    const int keep = 6;
+    final List<Map<String, String>> old = conversation.apiMessages.sublist(
+      0,
+      conversation.apiMessages.length - keep,
+    );
+    final StringBuffer summary = StringBuffer('【上下文摘要】此前对话要点：\n');
+    for (final Map<String, String> m in old) {
+      String text = (m['content'] ?? '').replaceAll(RegExp(r'\s+'), ' ').trim();
+      if (text.runes.length > 200) {
+        text = '${String.fromCharCodes(text.runes.take(200))}…';
+      }
+      summary.writeln('${m['role'] == 'user' ? '用户' : '助手'}：$text');
+    }
+    conversation.apiMessages
+      ..removeRange(0, conversation.apiMessages.length - keep)
+      ..insertAll(0, <Map<String, String>>[
+        <String, String>{'role': 'user', 'content': summary.toString()},
+        <String, String>{
+          'role': 'assistant',
+          'content': '好的，我已了解此前对话的要点，继续吧。',
+        },
+      ]);
+    conversation.usedTokens = 0;
+    conversation.displayMessages.add(
+      ChatMessage(
+        role: 'assistant',
+        content: '上下文接近上限，已自动压缩旧消息为摘要（保留最近 $keep 条）。',
+      ),
+    );
+    _status = '上下文接近上限，已自动压缩';
+    return true;
+  }
+
+  Future<void> _sendFromInput() async {
+    final String text = _inputController.text.trim();
+    if (text.isEmpty || _busy) return;
+    _inputController.clear();
+    await _sendUserText(text);
+  }
+
+  Future<void> _sendUserText(String text) async {
+    if (_busy) return;
+    final Conversation conversation = _conversation;
+    setState(() {
+      _tab = 0;
+      conversation.displayMessages.add(
+        ChatMessage(role: 'user', content: text),
+      );
+      conversation.apiMessages.add(<String, String>{
+        'role': 'user',
+        'content': text,
+      });
+      conversation.touch();
+    });
+    await _persistConversations(force: true);
+    _scrollChatToBottom(force: true);
+    await _requestReply(conversation, text);
+  }
+
+  Future<void> _retryLast() async {
+    if (_busy || _lastFailedText.isEmpty) return;
+    await _requestReply(_conversation, _lastFailedText);
+  }
+
+  String get _waitStatus {
+    final _RequestState? request = _currentRequest;
+    if (request == null) return '';
+    final int seconds = DateTime.now().difference(request.startedAt).inSeconds;
+    final String current = request.activity.isEmpty
+        ? ''
+        : request.activity.last.replaceFirst(RegExp(r'^\d{2}:\d{2}:\d{2} '), '');
+    final int idle = request.serverUpdatedAt > 0
+        ? DateTime.now().millisecondsSinceEpoch ~/ 1000 - request.serverUpdatedAt
+        : -1;
+    final String alive = idle >= 0 && idle < 3600 ? ' · 服务器 $idle 秒前有动静' : '';
+    if (current.isNotEmpty) {
+      return '正在执行：$current · 已等待 $seconds 秒$alive（可取消）';
+    }
+    return request.hasContent
+        ? '正在回复… 已等待 $seconds 秒$alive（可取消）'
+        : '正在思考… 已等待 $seconds 秒$alive（可取消）';
+  }
+
+  void _ensureWaitTimer() {
+    _waitTimer ??= Timer.periodic(const Duration(seconds: 2), (_) {
+      if (_requests.isEmpty) {
+        _waitTimer?.cancel();
+        _waitTimer = null;
+        return;
+      }
+      if (mounted && _busy) setState(() {});
+    });
+  }
+
+  void _cancelActiveRequest() {
+    final _RequestState? req = _currentRequest;
+    if (req != null && req.jobId.isNotEmpty) {
+      unawaited(ApiClient.cancelJob(_settings, req.jobId));
+    }
+    req?.cancellation.cancel();
+    if (mounted) setState(() => _status = '正在取消…');
+  }
+
+  // Pending server jobs survive an app kill: recorded before sending,
+  // cleared when the reply lands. On relaunch we re-attach and resume
+  // the thinking state until the server result arrives.
+  Future<void> _savePendingJob(
+    String jobId,
+    String conversationId,
+    String userText,
+  ) async {
+    try {
+      final SharedPreferences prefs = await SharedPreferences.getInstance();
+      final List<dynamic> list =
+          jsonDecode(prefs.getString('pending_jobs') ?? '[]') as List<dynamic>;
+      list.removeWhere(
+        (dynamic e) => e is Map && e['conversationId'] == conversationId,
+      );
+      list.add(<String, dynamic>{
+        'jobId': jobId,
+        'conversationId': conversationId,
+        'userText': userText,
+        'startedAt': DateTime.now().millisecondsSinceEpoch,
+      });
+      await prefs.setString('pending_jobs', jsonEncode(list));
+    } catch (_) {}
+  }
+
+  Future<void> _clearPendingJob(String jobId) async {
+    try {
+      final SharedPreferences prefs = await SharedPreferences.getInstance();
+      final List<dynamic> list =
+          jsonDecode(prefs.getString('pending_jobs') ?? '[]') as List<dynamic>;
+      list.removeWhere((dynamic e) => e is Map && e['jobId'] == jobId);
+      await prefs.setString('pending_jobs', jsonEncode(list));
+    } catch (_) {}
+  }
+
+  Future<void> _restorePendingJobs() async {
+    try {
+      final SharedPreferences prefs = await SharedPreferences.getInstance();
+      final List<dynamic> list =
+          jsonDecode(prefs.getString('pending_jobs') ?? '[]') as List<dynamic>;
+      for (final dynamic e in list) {
+        if (e is! Map) continue;
+        final String jobId = (e['jobId'] ?? '').toString();
+        final String convId = (e['conversationId'] ?? '').toString();
+        final String userText = (e['userText'] ?? '').toString();
+        if (jobId.isEmpty || convId.isEmpty) continue;
+        Conversation? conversation;
+        for (final Conversation c in _conversations) {
+          if (c.id == convId) conversation = c;
+        }
+        if (conversation == null) {
+          await _clearPendingJob(jobId);
+          continue;
+        }
+        final int startedMs = (e['startedAt'] as num?)?.toInt() ?? 0;
+        unawaited(
+          _requestReply(
+            conversation,
+            userText,
+            resumeJobId: jobId,
+            resumeStartedAt: startedMs > 0
+                ? DateTime.fromMillisecondsSinceEpoch(startedMs)
+                : null,
+          ),
+        );
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _requestReply(
+    Conversation conversation,
+    String userText, {
+    List<Map<String, dynamic>>? overrideMessages,
+    String? resumeJobId,
+    DateTime? resumeStartedAt,
+  }) async {
+    if (_requests.containsKey(conversation.id)) return;
+    final ChatCancellation cancellation = ChatCancellation();
+    final String jobId =
+        resumeJobId ??
+        'job-${DateTime.now().microsecondsSinceEpoch}-${math.Random().nextInt(1 << 30)}';
+    final _RequestState request = _RequestState(
+      cancellation,
+      startedAt: resumeStartedAt,
+      jobId: jobId,
+    );
+    // Resuming after relaunch: reuse the persisted streaming placeholder
+    // instead of adding a second empty bubble.
+    ChatMessage? existing;
+    if (resumeJobId != null &&
+        conversation.displayMessages.isNotEmpty &&
+        conversation.displayMessages.last.role == 'assistant' &&
+        conversation.displayMessages.last.isStreaming) {
+      existing = conversation.displayMessages.last;
+    }
+    final ChatMessage placeholder =
+        existing ??
+        ChatMessage(role: 'assistant', content: '', isStreaming: true);
+    setState(() {
+      _requests[conversation.id] = request;
+      if (_currentConversationId == conversation.id) _status = '';
+      conversation.lastFailedText = userText;
+      if (existing == null) conversation.displayMessages.add(placeholder);
+      conversation.touch();
+    });
+    if (resumeJobId == null) {
+      await _savePendingJob(jobId, conversation.id, userText);
+    }
+    // 前台服务低功耗保活+轮询：后台完成时发系统通知。
+    unawaited(
+      _notifyChannel.invokeMethod<bool>('startJobWatch', <String, String>{
+        'base': _settings.baseUrl,
+        'user': gFilesUser,
+        'pass': gFilesPass,
+        'jobId': jobId,
+      }).catchError((_) => false),
+    );
+    _maybeCompact(conversation);
+    _ensureWaitTimer();
+    _scrollChatToBottom(force: true);
+    int lastBubbleCount = 0;
+    void onProgress(String content, String reasoning,
+        [List<String> activity = const <String>[], int serverUpdatedAt = 0]) {
+          placeholder.content = content;
+          placeholder.reasoning = reasoning;
+          if (activity.isNotEmpty) {
+            request.activity = activity;
+            placeholder.activity = activity;
+          }
+          if (serverUpdatedAt > 0) request.serverUpdatedAt = serverUpdatedAt;
+          request.hasContent = content.trim().isNotEmpty;
+          if (mounted && _currentConversationId == conversation.id) {
+            setState(() {});
+            // A new paragraph bubble appeared: always follow to the bottom
+            // so the user reads top-to-bottom without scrolling back up.
+            final int bubbleCount = _splitParagraphs(content).length;
+            if (bubbleCount > lastBubbleCount) {
+              lastBubbleCount = bubbleCount;
+              _scrollChatToBottom(force: true);
+            } else {
+              _scrollChatToBottom();
+            }
+          }
+          unawaited(_persistConversations());
+    }
+
+    try {
+      final List<Map<String, dynamic>> apiMessages =
+          overrideMessages ??
+          conversation.apiMessages
+              .map((Map<String, String> m) => Map<String, dynamic>.from(m))
+              .toList();
+      ChatResult result;
+      try {
+        result = await ApiClient.chatViaJob(
+          settings: _settings,
+          messages: apiMessages,
+          cancellation: cancellation,
+          onProgress: onProgress,
+          jobId: jobId,
+          resumeOnly: resumeJobId != null,
+        );
+      } on JobUnsupported {
+        if (resumeJobId != null) rethrow;
+        result = await ApiClient.chatStream(
+          settings: _settings,
+          messages: apiMessages,
+          cancellation: cancellation,
+          onProgress: onProgress,
+        );
+      }
+      if (!mounted) return;
+      setState(() {
+        placeholder.content = result.content;
+        placeholder.reasoning = result.reasoning;
+        placeholder.isStreaming = false;
+        conversation.apiMessages.add(<String, String>{
+          'role': 'assistant',
+          'content': result.content,
+        });
+        _recordUsage(conversation, result);
+        conversation.touch();
+        if (_currentConversationId == conversation.id) _status = '';
+      });
+      _maybeCompact(conversation);
+      await _persistConversations(force: true);
+      _scrollChatToBottom();
+      unawaited(_refreshBalance());
+      if (_autoSpeak && _currentConversationId == conversation.id) {
+        unawaited(_speak(result.content));
+      }
+    } catch (e) {
+      if (!mounted) return;
+      final ApiException? apiError = e is ApiException ? e : null;
+      final String message = apiError?.message ?? '发送失败：$e';
+      final bool cancelled = apiError?.kind == ApiErrorKind.cancelled;
+      setState(() {
+        placeholder.isStreaming = false;
+        if (placeholder.content.trim().isEmpty &&
+            placeholder.reasoning.trim().isEmpty) {
+          conversation.displayMessages.remove(placeholder);
+        } else if (placeholder.content.trim().isEmpty) {
+          placeholder.content = '（思考中断，未收到正文）';
+        }
+        if (!cancelled || placeholder.content.trim().isNotEmpty) {
+          conversation.displayMessages.add(
+            ChatMessage(
+              role: 'assistant',
+              content: cancelled ? message : '$message\n\n点下方「重试上一条」可重新发送。',
+              isError: true,
+              canRetry: !cancelled,
+            ),
+          );
+        }
+        conversation.touch();
+        if (_currentConversationId == conversation.id) {
+          _status = cancelled ? '已取消' : '发送失败';
+        }
+      });
+      await _persistConversations(force: true);
+      _scrollChatToBottom();
+    } finally {
+      unawaited(
+        _notifyChannel
+            .invokeMethod<bool>('stopJobWatch')
+            .catchError((_) => false),
+      );
+      unawaited(_clearPendingJob(jobId));
+      _requests.remove(conversation.id);
+      if (_requests.isEmpty) {
+        _waitTimer?.cancel();
+        _waitTimer = null;
+      }
+      if (mounted) setState(() {});
+    }
+  }
+
+  Future<void> _refreshFiles() async {
+    if (_filesLoading) return;
+    _filesLoading = true;
+    try {
+      final List<StoredFile> files = await FileLibrary.list();
+      if (mounted) setState(() => _files = files);
+    } catch (e) {
+      if (mounted) _showSnack('读取文件库失败：$e');
+    } finally {
+      _filesLoading = false;
+    }
+  }
+
+  Future<void> _refreshServerFiles() async {
+    if (_serverFilesLoading) return;
+    if (mounted) {
+      setState(() {
+        _serverFilesLoading = true;
+        _serverFilesError = '';
+      });
+    }
+    try {
+      final List<ServerFile> files = await ApiClient.fetchServerFiles();
+      if (mounted) setState(() => _serverFiles = files);
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _serverFilesError = e is ApiException ? e.message : '读取服务器文件失败：$e';
+        });
+      }
+    } finally {
+      if (mounted) setState(() => _serverFilesLoading = false);
+    }
+  }
+
+  bool _isTextLike(String name) {
+    final String lower = name.toLowerCase();
+    return lower.endsWith('.txt') ||
+        lower.endsWith('.md') ||
+        lower.endsWith('.json') ||
+        lower.endsWith('.csv') ||
+        lower.endsWith('.log') ||
+        lower.endsWith('.html') ||
+        lower.endsWith('.xml') ||
+        lower.endsWith('.yaml') ||
+        lower.endsWith('.yml');
+  }
+
+  Future<void> _shareLocalFile(StoredFile stored) async {
+    try {
+      await SharePlus.instance.share(
+        ShareParams(
+          files: <XFile>[XFile(stored.file.path)],
+          subject: stored.name,
+          title: stored.name,
+        ),
+      );
+    } catch (e) {
+      _showSnack('分享失败：$e');
+    }
+  }
+
+  Future<void> _openLocalFile(StoredFile stored) async {
+    if (_isTextLike(stored.name)) {
+      await _showFileViewer(stored);
+    } else {
+      await _shareLocalFile(stored);
+    }
+  }
+
+  Future<void> _downloadServerFile(ServerFile serverFile) async {
+    if (serverFile.isDirectory) {
+      _showSnack('文件夹不能直接下载。');
+      return;
+    }
+    if (_downloadingServerFiles.contains(serverFile.name)) return;
+    setState(() => _downloadingServerFiles.add(serverFile.name));
+    try {
+      final List<int> bytes = await ApiClient.downloadServerFile(serverFile);
+      final File saved = await FileLibrary.importBytes(serverFile.name, bytes);
+      await _refreshFiles();
+      if (!mounted) return;
+      final StoredFile stored = _files.firstWhere(
+        (StoredFile f) => f.file.path == saved.path,
+        orElse: () => StoredFile(
+          file: saved,
+          size: bytes.length,
+          modified: DateTime.now(),
+        ),
+      );
+      _showSnack('已下载到本地文件库：${stored.name}');
+      await showDialog<void>(
+        context: context,
+        builder: (BuildContext context) => AlertDialog(
+          title: const Text('下载完成'),
+          content: Text('「${stored.name}」已存到本地文件库。'),
+          actions: <Widget>[
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(),
+              child: const Text('关闭'),
+            ),
+            TextButton(
+              onPressed: () {
+                Navigator.of(context).pop();
+                unawaited(_shareLocalFile(stored));
+              },
+              child: const Text('分享'),
+            ),
+            if (stored.name.toLowerCase().endsWith('.apk'))
+              FilledButton(
+                onPressed: () {
+                  Navigator.of(context).pop();
+                  unawaited(_installApk(stored.file));
+                },
+                child: const Text('安装'),
+              )
+            else
+              FilledButton(
+                onPressed: () {
+                  Navigator.of(context).pop();
+                  unawaited(_openLocalFile(stored));
+                },
+                child: const Text('打开'),
+              ),
+          ],
+        ),
+      );
+    } catch (e) {
+      _showSnack(e is ApiException ? e.message : '下载失败：$e');
+    } finally {
+      if (mounted) {
+        setState(() => _downloadingServerFiles.remove(serverFile.name));
+      }
+    }
+  }
+
+  Future<void> _downloadInlineFile(String name) async {
+    await _downloadServerFile(
+      ServerFile(
+        name: name,
+        url: ApiClient.serverFileUri(name),
+        size: 0,
+        modified: null,
+        isDirectory: false,
+      ),
+    );
+  }
+
+  Future<void> _installApk(File file) async {
+    try {
+      const MethodChannel channel = MethodChannel('hermes/files');
+      final bool? ok = await channel.invokeMethod<bool>(
+        'installApk',
+        <String, String>{'path': file.path},
+      );
+      if (ok != true) _showSnack('拉不起安装界面，可在文件库里分享后安装。');
+    } catch (e) {
+      _showSnack('拉不起安装界面：$e');
+    }
+  }
+
+  Future<void> _sendFileToChat(StoredFile stored) async {
+    if (_busy) {
+      _showSnack('正在等回复，稍后再发。');
+      return;
+    }
+    try {
+      String content = await FileLibrary.readText(stored.file);
+      final List<int> runes = content.runes.toList();
+      bool truncated = false;
+      if (runes.length > kSendFileLimit) {
+        content = String.fromCharCodes(runes.take(kSendFileLimit));
+        truncated = true;
+      }
+      String text = '【文件：${stored.name}】\n$content';
+      if (truncated) {
+        text += '\n\n（文件过长，只发送了前 $kSendFileLimit 字）';
+      }
+      await _sendUserText(text);
+    } catch (e) {
+      _showSnack('读不到这个文件：$e');
+    }
+  }
+
+  Future<void> _importFile() async {
+    try {
+      final PlatformFile? picked = await FilePicker.pickFile();
+      if (picked == null) return;
+      final List<int> bytes = await picked.readAsBytes();
+      final File saved = await FileLibrary.importBytes(picked.name, bytes);
+      await _refreshFiles();
+      _showSnack('已导入 ${saved.uri.pathSegments.last}');
+    } catch (e) {
+      _showSnack('导入失败：$e');
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_loading) {
+      return const Scaffold(body: Center(child: CircularProgressIndicator()));
+    }
+    final bool webFull = _tab == 2 && _portalWeb;
+    return Scaffold(
+      key: _scaffoldKey,
+      drawer: _buildConversationDrawer(),
+      body: SafeArea(
+        // 网页全屏也保留状态栏安全区，网页不钻到状态栏下面重叠。
+        top: true,
+        bottom: !webFull,
+        child: Column(
+          children: <Widget>[
+            if (!webFull)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(14, 8, 14, 4),
+                child: SegmentedButton<int>(
+                segments: const <ButtonSegment<int>>[
+                  ButtonSegment<int>(value: 0, label: Text('对话')),
+                  ButtonSegment<int>(value: 1, label: Text('文件库')),
+                  ButtonSegment<int>(value: 2, label: Text('探索')),
+                ],
+                selected: <int>{_tab},
+                onSelectionChanged: (Set<int> selected) {
+                  setState(() => _tab = selected.first);
+                  if (_tab == 1) {
+                    unawaited(_refreshFiles());
+                    unawaited(_refreshServerFiles());
+                  }
+                },
+                style: ButtonStyle(
+                  backgroundColor: WidgetStateProperty.resolveWith<Color?>(
+                    (Set<WidgetState> states) =>
+                        states.contains(WidgetState.selected) ? kText : kCard,
+                  ),
+                  foregroundColor: WidgetStateProperty.resolveWith<Color?>(
+                    (Set<WidgetState> states) =>
+                        states.contains(WidgetState.selected)
+                        ? Colors.white
+                        : kText,
+                  ),
+                ),
+                ),
+              ),
+            if (!webFull) _buildHeader(),
+            if (!webFull)
+              InkWell(
+                onTap: _refreshBalance,
+              child: Container(
+                width: double.infinity,
+                padding: const EdgeInsets.fromLTRB(16, 4, 16, 6),
+                child: Text(
+                  _balanceText,
+                  style: TextStyle(color: kDim, fontSize: 13),
+                ),
+                ),
+              ),
+            if (!webFull && _balanceValue != null && _balanceValue! < _balanceThreshold)
+              Container(
+                width: double.infinity,
+                margin: const EdgeInsets.fromLTRB(14, 2, 14, 6),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 10,
+                ),
+                decoration: BoxDecoration(
+                  color: kErrorBg,
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Text(
+                  'DeepSeek 余额只剩 ¥${_balanceValue!.toStringAsFixed(2)}，记得充值，不然 Hermes 会停。',
+                  style: const TextStyle(color: kErrorText, fontSize: 14),
+                ),
+              ),
+            Expanded(
+              child: IndexedStack(
+                index: _tab,
+                children: <Widget>[
+                  _buildChatPage(),
+                  _buildFilesPage(),
+                  PortalPage(
+                    active: _tab == 2,
+                    dark: widget.dark,
+                    onWebModeChanged: (bool web) {
+                      if (mounted && _portalWeb != web) {
+                        setState(() => _portalWeb = web);
+                      }
+                    },
+                    onDownloadSaved: () => unawaited(_refreshFiles()),
+                    onSelectMainTab: (int tab) {
+                      setState(() => _tab = tab);
+                      if (tab == 1) {
+                        unawaited(_refreshFiles());
+                        unawaited(_refreshServerFiles());
+                      }
+                    },
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildConversationDrawer() {
+    return Drawer(
+      child: SafeArea(
+        child: Column(
+          children: <Widget>[
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 14, 12, 10),
+              child: Row(
+                children: <Widget>[
+                  const Expanded(
+                    child: Text(
+                      '对话',
+                      style: TextStyle(
+                        fontSize: 22,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                  FilledButton.icon(
+                    onPressed: () {
+                      Navigator.of(context).pop();
+                      _newConversation();
+                    },
+                    icon: const Icon(Icons.add, size: 18),
+                    label: const Text('新建旁聊'),
+                  ),
+                ],
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+              child: Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: <Widget>[
+                  OutlinedButton.icon(
+                    onPressed: () {
+                      Navigator.of(context).pop();
+                      _openSearch();
+                    },
+                    icon: const Icon(Icons.search, size: 18),
+                    label: const Text('搜索消息'),
+                  ),
+                  OutlinedButton.icon(
+                    onPressed: () {
+                      Navigator.of(context).pop();
+                      unawaited(_exportCurrent());
+                    },
+                    icon: const Icon(Icons.ios_share_outlined, size: 18),
+                    label: const Text('导出对话'),
+                  ),
+                  OutlinedButton.icon(
+                    onPressed: () {
+                      Navigator.of(context).pop();
+                      _openTasks();
+                    },
+                    icon: const Icon(Icons.schedule_outlined, size: 18),
+                    label: const Text('定时任务'),
+                  ),
+                  OutlinedButton.icon(
+                    onPressed: () {
+                      Navigator.of(context).pop();
+                      _openStatus();
+                    },
+                    icon: const Icon(Icons.monitor_heart_outlined, size: 18),
+                    label: const Text('服务器状态'),
+                  ),
+                ],
+              ),
+            ),
+            Divider(height: 1, color: kLine),
+            Expanded(
+              child: ListView.builder(
+                itemCount: _sortedConversations.length,
+                itemBuilder: (BuildContext context, int index) {
+                  final Conversation conversation = _sortedConversations[index];
+                  final bool selected =
+                      conversation.id == _currentConversationId;
+                  return ListTile(
+                    selected: selected,
+                    selectedTileColor: kUserBubble,
+                    title: Text(
+                      conversation.title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontWeight: selected
+                            ? FontWeight.w700
+                            : FontWeight.w500,
+                      ),
+                    ),
+                    subtitle: Text(
+                      _requests.containsKey(conversation.id)
+                          ? '正在思考…'
+                          : conversation.preview,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    trailing: Text(
+                      _formatConversationTime(conversation.updatedAt),
+                      style: TextStyle(color: kDim, fontSize: 12),
+                    ),
+                    onTap: () {
+                      Navigator.of(context).pop();
+                      _switchConversation(conversation);
+                    },
+                    onLongPress: () => _showConversationMenu(conversation),
+                  );
+                },
+              ),
+            ),
+            Padding(
+              padding: EdgeInsets.all(14),
+              child: Text(
+                '长按对话可改名或删除。每个对话独立上下文，本地保存。',
+                style: TextStyle(color: kDim, fontSize: 13),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildHeader() {
+    return Container(
+      padding: const EdgeInsets.fromLTRB(16, 10, 12, 8),
+      decoration: BoxDecoration(
+        border: Border(bottom: BorderSide(color: kLine)),
+      ),
+      child: Row(
+        children: <Widget>[
+          IconButton.outlined(
+            onPressed: () => _scaffoldKey.currentState?.openDrawer(),
+            icon: const Icon(Icons.chat_bubble_outline),
+            tooltip: '对话列表',
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Text(
+                  _conversation.title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 22,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          IconButton.outlined(
+            onPressed: () async {
+              final bool turningOff = _autoSpeak;
+              setState(() => _autoSpeak = !_autoSpeak);
+              if (turningOff) await _stopTts();
+              final SharedPreferences prefs =
+                  await SharedPreferences.getInstance();
+              await prefs.setBool('auto_speak', _autoSpeak);
+              _showSnack(_autoSpeak ? '回复自动朗读已开' : '回复自动朗读已关');
+            },
+            icon: Icon(
+              _autoSpeak
+                  ? Icons.volume_up_outlined
+                  : Icons.volume_off_outlined,
+            ),
+            tooltip: '回复自动朗读',
+          ),
+          const SizedBox(width: 8),
+          IconButton.outlined(
+            onPressed: () => unawaited(widget.onToggleDark()),
+            icon: Icon(
+              widget.dark ? Icons.light_mode_outlined : Icons.dark_mode_outlined,
+            ),
+            tooltip: widget.dark ? '切浅色' : '切深色',
+          ),
+          const SizedBox(width: 8),
+          IconButton.outlined(
+            onPressed: () async {
+              await Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (_) => SettingsPage(
+                    dark: widget.dark,
+                    onToggleDark: widget.onToggleDark,
+                  ),
+                ),
+              );
+              final SharedPreferences prefs =
+                  await SharedPreferences.getInstance();
+              _settings = await AppSettings.load();
+              unawaited(_refreshBalance());
+              if (mounted) {
+                setState(() {
+                  _autoSpeak = prefs.getBool('auto_speak') ?? _autoSpeak;
+                  _balanceThreshold =
+                      prefs.getDouble('balance_threshold') ?? 5;
+                });
+              }
+            },
+            icon: const Icon(Icons.settings_outlined),
+            tooltip: '设置',
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildChatPage() {
+    return Column(
+      children: <Widget>[
+        Expanded(
+          child: ListView.builder(
+            controller: _chatScrollController,
+            padding: const EdgeInsets.fromLTRB(16, 14, 16, 18),
+            itemCount: _displayMessages.length,
+            itemBuilder: (BuildContext context, int index) {
+              return _MessageView(
+                key: ValueKey<String>(_displayMessages[index].id),
+                message: _displayMessages[index],
+                onCopy: _copyText,
+                onSave: _saveReply,
+                onSpeak: (String t) => _speak(t, toggle: true),
+                onRetry: _retryLast,
+                retryEnabled: !_busy,
+                onDownloadFile: _downloadInlineFile,
+              );
+            },
+          ),
+        ),
+        SizedBox(
+          height: 44,
+          child: ListView(
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            children: <Widget>[
+              for (int i = 0; i < _quickCommands.length; i++)
+                Padding(
+                  padding: const EdgeInsets.only(right: 8),
+                  child: GestureDetector(
+                    onLongPress: () => unawaited(_editQuickCommand(i)),
+                    child: ActionChip(
+                      label: Text(_quickCommands[i]),
+                      onPressed: _busy
+                          ? null
+                          : () => unawaited(_sendUserText(_quickCommands[i])),
+                    ),
+                  ),
+                ),
+              ActionChip(
+                avatar: const Icon(Icons.add, size: 16),
+                label: const Text('快捷'),
+                onPressed: () => unawaited(_editQuickCommand(null)),
+              ),
+            ],
+          ),
+        ),
+        if (_speechStatus.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 2, 16, 4),
+            child: Text(
+              _speechStatus,
+              textAlign: TextAlign.center,
+              style: const TextStyle(color: kAccent, fontSize: 14),
+            ),
+          ),
+        if (_waitStatus.isNotEmpty || _status.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 2, 16, 4),
+            child: Text(
+              _waitStatus.isNotEmpty ? _waitStatus : _status,
+              textAlign: TextAlign.center,
+              style: TextStyle(color: kDim, fontSize: 13),
+            ),
+          ),
+        if (_currentRequest != null && _currentRequest!.activity.isNotEmpty)
+          Container(
+            margin: const EdgeInsets.fromLTRB(16, 2, 16, 6),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            decoration: BoxDecoration(
+              color: kReasonBg,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: kLine),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                for (final String line in _currentRequest!.activity.length > 6
+                    ? _currentRequest!.activity
+                        .sublist(_currentRequest!.activity.length - 6)
+                    : _currentRequest!.activity)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 1),
+                    child: Text(
+                      line,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(color: kDim, fontSize: 12.5, height: 1.35),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 4, 12, 12),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: <Widget>[
+              IconButton.outlined(
+                onPressed: _showAttachMenu,
+                icon: const Icon(Icons.add),
+                tooltip: '发图片 / 上传文件',
+              ),
+              const SizedBox(width: 8),
+              GestureDetector(
+                onLongPressStart: (_) => unawaited(_startSpeech()),
+                onLongPressEnd: (_) => unawaited(_stopSpeech()),
+                child: Container(
+                  width: 48,
+                  height: 48,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: _listening ? kErrorText : kCard,
+                    border: Border.all(color: kLine),
+                  ),
+                  child: Icon(
+                    _listening ? Icons.mic : Icons.mic_none_outlined,
+                    color: _listening ? Colors.white : kText,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: TextField(
+                  controller: _inputController,
+                  minLines: 1,
+                  maxLines: 5,
+                  textInputAction: TextInputAction.newline,
+                  decoration: InputDecoration(
+                    hintText: '输入消息…',
+                    contentPadding: const EdgeInsets.symmetric(
+                      horizontal: 16,
+                      vertical: 13,
+                    ),
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(24),
+                      borderSide: BorderSide(color: kLine),
+                    ),
+                    enabledBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(24),
+                      borderSide: BorderSide(color: kLine),
+                    ),
+                    focusedBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(24),
+                      borderSide: const BorderSide(color: kAccent),
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              _ContextRing(
+                ratio: _contextRatio,
+                used: _effectiveUsedTokens,
+                limit: _contextLimit,
+                onTap: _showTokenDetail,
+              ),
+              const SizedBox(width: 8),
+              SizedBox(
+                width: 48,
+                height: 48,
+                child: FilledButton(
+                  onPressed: _busy ? _cancelActiveRequest : _sendFromInput,
+                  style: FilledButton.styleFrom(
+                    shape: const CircleBorder(),
+                    padding: EdgeInsets.zero,
+                    backgroundColor: _busy ? kErrorText : kAccent,
+                  ),
+                  child: Icon(
+                    _busy ? Icons.stop : Icons.arrow_upward,
+                    size: 24,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  void _openSearch() {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => _SearchPage(
+          conversations: _sortedConversations,
+          onPick: (Conversation c) {
+            Navigator.of(context).pop();
+            _switchConversation(c);
+          },
+        ),
+      ),
+    );
+  }
+
+  Future<void> _exportCurrent() async {
+    final Conversation conversation = _conversation;
+    final StringBuffer out = StringBuffer('# ${conversation.title}\n\n');
+    for (final ChatMessage m in conversation.displayMessages) {
+      out.writeln(m.role == 'user' ? '## 我' : '## Hermes');
+      out.writeln();
+      out.writeln(m.content);
+      out.writeln();
+    }
+    try {
+      final File file = await FileLibrary.saveText(
+        '对话导出-${conversation.title}.md',
+        out.toString(),
+      );
+      await _refreshFiles();
+      if (!mounted) return;
+      setState(() => _tab = 1);
+      _showSnack('已导出到文件库：${file.uri.pathSegments.last}');
+    } catch (e) {
+      _showSnack('导出失败：$e');
+    }
+  }
+
+  void _openStatus() {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(builder: (_) => const _ServerStatusPage()),
+    );
+  }
+
+  Future<void> _showAttachMenu() async {
+    final String? action = await showModalBottomSheet<String>(
+      context: context,
+      showDragHandle: true,
+      builder: (BuildContext context) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            ListTile(
+              leading: const Icon(Icons.photo_library_outlined),
+              title: const Text('发图片（相册）'),
+              onTap: () => Navigator.of(context).pop('gallery'),
+            ),
+            ListTile(
+              leading: const Icon(Icons.photo_camera_outlined),
+              title: const Text('拍照发给它看'),
+              onTap: () => Navigator.of(context).pop('camera'),
+            ),
+            ListTile(
+              leading: const Icon(Icons.upload_file_outlined),
+              title: const Text('上传文件到服务器'),
+              onTap: () => Navigator.of(context).pop('upload'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (!mounted) return;
+    if (action == 'upload') {
+      await _uploadToServer();
+    } else if (action == 'gallery') {
+      await _pickAndSendImage();
+    } else if (action == 'camera') {
+      await _takePhotoAndSend();
+    }
+  }
+
+  Future<void> _pickAndSendImage() async {
+    try {
+      final PlatformFile? picked = await FilePicker.pickFile(
+        type: FileType.image,
+      );
+      if (picked == null) return;
+      final List<int> bytes = await picked.readAsBytes();
+      final File saved = await FileLibrary.importBytes(picked.name, bytes);
+      await _sendImage(saved, bytes);
+    } catch (e) {
+      _showSnack('选图失败：$e');
+    }
+  }
+
+  Future<void> _takePhotoAndSend() async {
+    try {
+      const MethodChannel channel = MethodChannel('hermes/files');
+      final String? path = await channel.invokeMethod<String>('takePhoto');
+      if (path == null) return;
+      final File photo = File(path);
+      final List<int> bytes = await photo.readAsBytes();
+      final File saved = await FileLibrary.importBytes(
+        '拍照-${DateTime.now().millisecondsSinceEpoch}.jpg',
+        bytes,
+      );
+      await _sendImage(saved, bytes);
+    } catch (e) {
+      _showSnack('拍照失败：$e');
+    }
+  }
+
+  Future<void> _sendImage(File imageFile, List<int> bytes) async {
+    if (_busy) {
+      _showSnack('正在等回复，稍后再发。');
+      return;
+    }
+    if (bytes.length > 8 * 1024 * 1024) {
+      _showSnack('图片超过 8MB，太大了，换一张小点的。');
+      return;
+    }
+    final String text = _inputController.text.trim().isEmpty
+        ? '看看这张图，描述一下内容。'
+        : _inputController.text.trim();
+    _inputController.clear();
+    final String lower = imageFile.path.toLowerCase();
+    final String mime = lower.endsWith('.png')
+        ? 'image/png'
+        : lower.endsWith('.gif')
+        ? 'image/gif'
+        : lower.endsWith('.webp')
+        ? 'image/webp'
+        : 'image/jpeg';
+    final Conversation conversation = _conversation;
+    setState(() {
+      _tab = 0;
+      conversation.displayMessages.add(
+        ChatMessage(role: 'user', content: text, imagePath: imageFile.path),
+      );
+      conversation.apiMessages.add(<String, String>{
+        'role': 'user',
+        'content': '【图片】$text',
+      });
+      conversation.touch();
+    });
+    await _persistConversations(force: true);
+    _scrollChatToBottom(force: true);
+    final List<Map<String, dynamic>> messages = conversation.apiMessages
+        .take(conversation.apiMessages.length - 1)
+        .map((Map<String, String> m) => Map<String, dynamic>.from(m))
+        .toList();
+    messages.add(<String, dynamic>{
+      'role': 'user',
+      'content': <Map<String, dynamic>>[
+        <String, dynamic>{'type': 'text', 'text': text},
+        <String, dynamic>{
+          'type': 'image_url',
+          'image_url': <String, String>{
+            'url': 'data:$mime;base64,${base64Encode(bytes)}',
+          },
+        },
+      ],
+    });
+    await _requestReply(conversation, text, overrideMessages: messages);
+  }
+
+  Future<void> _editQuickCommand(int? index) async {
+    final TextEditingController controller = TextEditingController(
+      text: index == null ? '' : _quickCommands[index],
+    );
+    final String? action = await showDialog<String>(
+      context: context,
+      builder: (BuildContext context) => AlertDialog(
+        title: Text(index == null ? '添加快捷指令' : '编辑快捷指令'),
+        content: TextField(
+          controller: controller,
+          autofocus: true,
+          decoration: const InputDecoration(hintText: '点一下就发送的指令文本'),
+        ),
+        actions: <Widget>[
+          if (index != null)
+            TextButton(
+              onPressed: () => Navigator.of(context).pop('delete'),
+              child: const Text('删除', style: TextStyle(color: kErrorText)),
+            ),
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop('save'),
+            child: const Text('保存'),
+          ),
+        ],
+      ),
+    );
+    final String value = controller.text.trim();
+    controller.dispose();
+    if (!mounted || action == null) return;
+    setState(() {
+      if (action == 'delete' && index != null) {
+        _quickCommands.removeAt(index);
+      } else if (action == 'save' && value.isNotEmpty) {
+        if (index == null) {
+          _quickCommands.add(value);
+        } else {
+          _quickCommands[index] = value;
+        }
+      }
+    });
+    await _saveQuickCommands();
+  }
+
+  void _openTasks() {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(builder: (_) => const _TasksPage()),
+    );
+  }
+
+  Future<void> _uploadToServer() async {
+    try {
+      final PlatformFile? picked = await FilePicker.pickFile();
+      if (picked == null) return;
+      final List<int> bytes = await picked.readAsBytes();
+      if (bytes.length > 50 * 1024 * 1024) {
+        _showSnack('文件超过 50MB，传不了。');
+        return;
+      }
+      setState(() => _status = '正在上传 ${picked.name}…');
+      await ApiClient.uploadServerFile(picked.name, bytes);
+      if (!mounted) return;
+      setState(() => _status = '已上传到服务器：${picked.name}');
+      _showSnack('已上传到服务器：${picked.name}');
+      unawaited(_refreshServerFiles());
+    } catch (e) {
+      if (mounted) setState(() => _status = '');
+      _showSnack(e is ApiException ? e.message : '上传失败：$e');
+    }
+  }
+
+  Future<void> _deleteServerFile(ServerFile serverFile) async {
+    final bool? confirmed = await showDialog<bool>(
+      context: context,
+      builder: (BuildContext context) => AlertDialog(
+        title: const Text('删除服务器文件'),
+        content: Text('确定删除服务器上的「${serverFile.name}」吗？服务器出件箱里的真文件会一并删除。'),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            style: FilledButton.styleFrom(backgroundColor: kErrorText),
+            child: const Text('删除'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+    try {
+      await ApiClient.deleteServerFile(serverFile.name);
+      _showSnack('已删除服务器文件：${serverFile.name}');
+      await _refreshServerFiles();
+    } catch (e) {
+      _showSnack(e is ApiException ? e.message : '删除失败：$e');
+    }
+  }
+
+  void _showTokenDetail() {
+    final Conversation conversation = _conversation;
+    final Map<String, dynamic>? last = conversation.lastUsage;
+    final List<String> lines = <String>[
+      '上下文：约 $_effectiveUsedTokens / $_contextLimit token（${(_contextRatio * 100).toStringAsFixed(1)}%）',
+    ];
+    if (last != null) {
+      final int prompt = (last['prompt_tokens'] as num?)?.toInt() ?? 0;
+      final int completion = (last['completion_tokens'] as num?)?.toInt() ?? 0;
+      lines.add('本次：输入 $prompt / 输出 $completion / 合计 ${prompt + completion}');
+      final int cached = cachedTokensOf(last);
+      if (cached >= 0) {
+        lines.add(
+          '缓存命中：$cached token（命中率 ${prompt > 0 ? (cached * 100.0 / prompt).toStringAsFixed(1) : '0.0'}%）',
+        );
+        final int? miss = (last['prompt_cache_miss_tokens'] as num?)?.toInt();
+        if (miss != null) lines.add('缓存未命中：$miss token');
+      } else {
+        lines.add('缓存命中：Hermes 网关未返回缓存数据');
+      }
+    }
+    if (conversation.usageRequests > 0) {
+      lines.add(
+        '本对话累计：${conversation.usageRequests} 次请求，输入 ${conversation.usagePrompt} / 输出 ${conversation.usageCompletion} / 总消耗 ${conversation.usagePrompt + conversation.usageCompletion}',
+      );
+      if (conversation.usageCachedKnown) {
+        lines.add(
+          '缓存命中累计：${conversation.usageCached} token（命中率 ${conversation.usagePrompt > 0 ? (conversation.usageCached * 100.0 / conversation.usagePrompt).toStringAsFixed(1) : '0.0'}%）',
+        );
+      }
+    }
+    showDialog<void>(
+      context: context,
+      builder: (BuildContext context) => AlertDialog(
+        title: const Text('Token 详情'),
+        content: SelectableText(lines.join('\n'), style: const TextStyle(height: 1.6)),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(),
+            child: const Text('关闭'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildFilesPage() {
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(14, 2, 14, 18),
+      children: <Widget>[
+        Row(
+          children: <Widget>[
+            Expanded(
+              child: OutlinedButton.icon(
+                onPressed: _showNewFileDialog,
+                icon: const Icon(Icons.note_add_outlined),
+                label: const Text('新建文件'),
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: OutlinedButton.icon(
+                onPressed: _importFile,
+                icon: const Icon(Icons.file_open_outlined),
+                label: const Text('导入文件'),
+              ),
+            ),
+            const SizedBox(width: 8),
+            IconButton.outlined(
+              onPressed: () {
+                unawaited(_refreshFiles());
+                unawaited(_refreshServerFiles());
+              },
+              icon: const Icon(Icons.refresh),
+              tooltip: '刷新',
+            ),
+          ],
+        ),
+        const SizedBox(height: 18),
+        Row(
+          children: <Widget>[
+            const Expanded(
+              child: Text(
+                '服务器文件',
+                style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
+              ),
+            ),
+            if (_serverFilesLoading)
+              const SizedBox(
+                width: 18,
+                height: 18,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              )
+            else
+              TextButton.icon(
+                onPressed: _refreshServerFiles,
+                icon: const Icon(Icons.refresh, size: 17),
+                label: const Text('刷新'),
+              ),
+          ],
+        ),
+        Text(
+          'Hermes 做好的成品会放在这里，点下载存到本地文件库。',
+          style: TextStyle(color: kDim, fontSize: 13),
+        ),
+        const SizedBox(height: 10),
+        if (_serverFilesError.isNotEmpty)
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              color: kErrorBg,
+              borderRadius: BorderRadius.circular(14),
+            ),
+            child: Text(
+              _serverFilesError,
+              style: TextStyle(color: kErrorText, height: 1.45),
+            ),
+          )
+        else if (!_serverFilesLoading && _serverFiles.isEmpty)
+          Padding(
+            padding: EdgeInsets.symmetric(vertical: 18),
+            child: Text('服务器上暂时没有文件。', style: TextStyle(color: kDim)),
+          )
+        else
+          ..._serverFiles.map(_buildServerFileCard),
+        const SizedBox(height: 20),
+        const Text(
+          '本地文件库',
+          style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
+        ),
+        const SizedBox(height: 10),
+        if (_files.isEmpty)
+          Padding(
+            padding: EdgeInsets.symmetric(vertical: 18),
+            child: Text(
+              '文件库是空的。\n长按一条回复可存入文件库，或点上方「新建文件 / 导入文件」。',
+              style: TextStyle(color: kDim, fontSize: 15, height: 1.5),
+            ),
+          )
+        else
+          ..._files.map(_buildLocalFileCard),
+        const SizedBox(height: 8),
+        Text(
+          '本地共 ${_files.length} 个文件，存在应用内部目录。导入走系统文件选择器。',
+          style: TextStyle(color: kDim, fontSize: 13),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildServerFileCard(ServerFile serverFile) {
+    final bool downloading = _downloadingServerFiles.contains(serverFile.name);
+    final String meta = <String>[
+      if (serverFile.isDirectory) '文件夹' else _formatSize(serverFile.size),
+      if (serverFile.modified != null) _formatDate(serverFile.modified!),
+    ].join(' · ');
+    return Card(
+      elevation: 0,
+      color: kCard,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(16),
+        side: BorderSide(color: kLine),
+      ),
+      margin: const EdgeInsets.only(bottom: 10),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
+        child: Row(
+          children: <Widget>[
+            Icon(
+              serverFile.isDirectory
+                  ? Icons.folder_outlined
+                  : Icons.insert_drive_file_outlined,
+              color: kDim,
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Text(
+                    serverFile.name,
+                    style: const TextStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  if (meta.isNotEmpty) ...<Widget>[
+                    const SizedBox(height: 4),
+                    Text(
+                      meta,
+                      style: TextStyle(color: kDim, fontSize: 13),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            const SizedBox(width: 8),
+            if (!serverFile.isDirectory)
+              IconButton.outlined(
+                onPressed: () => _deleteServerFile(serverFile),
+                icon: Icon(Icons.delete_outline, color: kErrorText),
+                tooltip: '删除服务器文件',
+              ),
+            const SizedBox(width: 8),
+            FilledButton.icon(
+              onPressed: downloading || serverFile.isDirectory
+                  ? null
+                  : () => _downloadServerFile(serverFile),
+              icon: downloading
+                  ? const SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: Colors.white,
+                      ),
+                    )
+                  : const Icon(Icons.download_outlined, size: 18),
+              label: Text(downloading ? '下载中' : '下载'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildLocalFileCard(StoredFile stored) {
+    return Card(
+      elevation: 0,
+      color: kCard,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(16),
+        side: BorderSide(color: kLine),
+      ),
+      margin: const EdgeInsets.only(bottom: 10),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Text(
+              stored.name,
+              style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              '${_formatSize(stored.size)} · ${_formatDate(stored.modified)}',
+              style: TextStyle(color: kDim, fontSize: 13),
+            ),
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: <Widget>[
+                OutlinedButton(
+                  onPressed: () => _openLocalFile(stored),
+                  child: const Text('打开'),
+                ),
+                OutlinedButton(
+                  onPressed: () => _shareLocalFile(stored),
+                  child: const Text('分享'),
+                ),
+                FilledButton(
+                  onPressed: () => _sendFileToChat(stored),
+                  child: const Text('发送到对话'),
+                ),
+                OutlinedButton(
+                  onPressed: () => _deleteFile(stored),
+                  style: OutlinedButton.styleFrom(foregroundColor: kErrorText),
+                  child: const Text('删除'),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  String _formatSize(int bytes) {
+    if (bytes < 1024) return '$bytes B';
+    if (bytes < 1024 * 1024) {
+      return '${(bytes / 1024).toStringAsFixed(1)} KB';
+    }
+    return '${(bytes / 1048576).toStringAsFixed(1)} MB';
+  }
+
+  String _formatDate(DateTime date) {
+    String two(int value) => value.toString().padLeft(2, '0');
+    return '${date.year}-${two(date.month)}-${two(date.day)} ${two(date.hour)}:${two(date.minute)}';
+  }
+
+  Future<void> _deleteFile(StoredFile stored) async {
+    final bool? confirmed = await showDialog<bool>(
+      context: context,
+      builder: (BuildContext context) => AlertDialog(
+        title: const Text('删除文件'),
+        content: Text('确定删除「${stored.name}」吗？'),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            style: FilledButton.styleFrom(backgroundColor: kErrorText),
+            child: const Text('删除'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+    try {
+      await stored.file.delete();
+      await _refreshFiles();
+      _showSnack('已删除 ${stored.name}');
+    } catch (e) {
+      _showSnack('删除失败：$e');
+    }
+  }
+
+  Future<void> _showFileViewer(StoredFile stored) async {
+    String content;
+    try {
+      content = await FileLibrary.readText(stored.file);
+    } catch (e) {
+      _showSnack('读不到这个文件：$e');
+      return;
+    }
+    if (!mounted) return;
+    await showDialog<void>(
+      context: context,
+      builder: (BuildContext context) => AlertDialog(
+        title: Text(stored.name),
+        content: SizedBox(
+          width: double.maxFinite,
+          child: SingleChildScrollView(
+            child: SelectableText(
+              content.isEmpty ? '（空文件）' : content,
+              style: const TextStyle(fontSize: 15, height: 1.5),
+            ),
+          ),
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => _shareLocalFile(stored),
+            child: const Text('分享'),
+          ),
+          TextButton(
+            onPressed: () => _copyText(content, message: '已复制文件内容'),
+            child: const Text('复制'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(),
+            child: const Text('关闭'),
+          ),
+          FilledButton(
+            onPressed: () {
+              Navigator.of(context).pop();
+              unawaited(_sendFileToChat(stored));
+            },
+            child: const Text('发送到对话'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _showNewFileDialog() async {
+    final TextEditingController nameController = TextEditingController();
+    final TextEditingController bodyController = TextEditingController();
+    final bool? save = await showDialog<bool>(
+      context: context,
+      builder: (BuildContext context) => AlertDialog(
+        title: const Text('新建文件'),
+        content: SizedBox(
+          width: double.maxFinite,
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                const Text('文件名（不写扩展名自动加 .txt）'),
+                const SizedBox(height: 8),
+                TextField(
+                  controller: nameController,
+                  decoration: const InputDecoration(hintText: '例如 笔记'),
+                ),
+                const SizedBox(height: 16),
+                const Text('内容（可粘贴文本）'),
+                const SizedBox(height: 8),
+                TextField(
+                  controller: bodyController,
+                  minLines: 8,
+                  maxLines: 14,
+                  decoration: const InputDecoration(
+                    hintText: '在这里输入或粘贴内容…',
+                    alignLabelWithHint: true,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('保存到文件库'),
+          ),
+        ],
+      ),
+    );
+    if (save == true) {
+      final String name = FileLibrary.sanitizeName(
+        nameController.text,
+        addTxtIfNoExtension: true,
+      );
+      try {
+        await FileLibrary.saveText(name, bodyController.text);
+        await _refreshFiles();
+        _showSnack('已保存 $name');
+      } catch (e) {
+        _showSnack('保存失败：$e');
+      }
+    }
+    nameController.dispose();
+    bodyController.dispose();
+  }
+}
+
+class _ContextRing extends StatelessWidget {
+  const _ContextRing({
+    required this.ratio,
+    required this.used,
+    required this.limit,
+    required this.onTap,
+  });
+
+  final double ratio;
+  final int used;
+  final int limit;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final bool danger = ratio > 0.85;
+    final Color color = danger ? const Color(0xFFD92D20) : kAccent;
+    return Tooltip(
+      message: '上下文约 $used / $limit token',
+      child: InkWell(
+        borderRadius: BorderRadius.circular(24),
+        onTap: onTap,
+        child: SizedBox(
+          width: 48,
+          height: 48,
+          child: Stack(
+            alignment: Alignment.center,
+            children: <Widget>[
+              SizedBox(
+                width: 42,
+                height: 42,
+                child: CircularProgressIndicator(
+                  value: math.max(ratio, 0.001),
+                  strokeWidth: 4,
+                  backgroundColor: kLine,
+                  valueColor: AlwaysStoppedAnimation<Color>(color),
+                ),
+              ),
+              Text(
+                '${(ratio * 100).round()}%',
+                style: TextStyle(
+                  color: danger ? color : kDim,
+                  fontSize: 10,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _MessageView extends StatefulWidget {
+  const _MessageView({
+    super.key,
+    required this.message,
+    required this.onCopy,
+    required this.onSave,
+    required this.onSpeak,
+    required this.onRetry,
+    required this.retryEnabled,
+    required this.onDownloadFile,
+  });
+
+  final ChatMessage message;
+  final Future<void> Function(String text, {String message}) onCopy;
+  final Future<void> Function(String text) onSave;
+  final Future<void> Function(String text) onSpeak;
+  final Future<void> Function() onRetry;
+  final bool retryEnabled;
+  final Future<void> Function(String name) onDownloadFile;
+
+  @override
+  State<_MessageView> createState() => _MessageViewState();
+}
+
+class _MessageViewState extends State<_MessageView> {
+  bool _reasoningExpanded = false;
+  bool _activityExpanded = false;
+  bool _reasoningTouched = false;
+
+  @override
+  void didUpdateWidget(covariant _MessageView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.message.isStreaming && !_reasoningTouched) {
+      _reasoningExpanded = true;
+    }
+  }
+
+  Future<void> _showLongPressMenu() async {
+    final String? action = await showModalBottomSheet<String>(
+      context: context,
+      showDragHandle: true,
+      builder: (BuildContext context) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            ListTile(
+              leading: const Icon(Icons.copy_outlined),
+              title: const Text('复制全文'),
+              onTap: () => Navigator.of(context).pop('copy'),
+            ),
+            ListTile(
+              leading: const Icon(Icons.volume_up_outlined),
+              title: const Text('朗读'),
+              onTap: () => Navigator.of(context).pop('speak'),
+            ),
+            ListTile(
+              leading: const Icon(Icons.folder_outlined),
+              title: const Text('存入文件库'),
+              onTap: () => Navigator.of(context).pop('save'),
+            ),
+            ListTile(
+              leading: const Icon(Icons.close),
+              title: const Text('取消'),
+              onTap: () => Navigator.of(context).pop(),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (action == 'copy') {
+      await widget.onCopy(widget.message.content, message: '已复制全文');
+    } else if (action == 'save') {
+      await widget.onSave(widget.message.content);
+    } else if (action == 'speak') {
+      await widget.onSpeak(widget.message.content);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final ChatMessage message = widget.message;
+    if (message.role == 'user') {
+      return Padding(
+        padding: const EdgeInsets.only(bottom: 18),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.end,
+          children: <Widget>[
+            Flexible(
+              child: GestureDetector(
+                onLongPress: _showLongPressMenu,
+                child: Container(
+                  constraints: BoxConstraints(
+                    maxWidth: MediaQuery.sizeOf(context).width * 0.82,
+                  ),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 12,
+                  ),
+                  decoration: BoxDecoration(
+                    color: kUserBubble,
+                    borderRadius: BorderRadius.circular(20),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      if (message.imagePath.isNotEmpty &&
+                          File(message.imagePath).existsSync()) ...<Widget>[
+                        ClipRRect(
+                          borderRadius: BorderRadius.circular(12),
+                          child: Image.file(
+                            File(message.imagePath),
+                            width: 220,
+                            fit: BoxFit.cover,
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                      ],
+                      SelectableText(
+                        message.content,
+                        style: TextStyle(
+                          fontSize: 16,
+                          height: 1.45,
+                          color: kText,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    if (message.isError) {
+      return Padding(
+        padding: const EdgeInsets.only(bottom: 18),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            GestureDetector(
+              onLongPress: _showLongPressMenu,
+              child: Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  color: kErrorBg,
+                  borderRadius: BorderRadius.circular(16),
+                ),
+                child: Text(
+                  message.content,
+                  style: const TextStyle(
+                    color: kErrorText,
+                    fontSize: 15,
+                    height: 1.45,
+                  ),
+                ),
+              ),
+            ),
+            if (message.canRetry) ...<Widget>[
+              const SizedBox(height: 8),
+              FilledButton(
+                onPressed: widget.retryEnabled ? widget.onRetry : null,
+                child: const Text('重试上一条'),
+              ),
+            ],
+          ],
+        ),
+      );
+    }
+
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 20),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          if (!message.isStreaming && message.activity.isNotEmpty) ...<Widget>[
+            OutlinedButton.icon(
+              onPressed: () => setState(() => _activityExpanded = !_activityExpanded),
+              icon: Icon(
+                _activityExpanded ? Icons.keyboard_arrow_down : Icons.keyboard_arrow_right,
+                size: 18,
+              ),
+              label: Text('执行记录（${message.activity.length} 条）'),
+              style: OutlinedButton.styleFrom(
+                foregroundColor: kDim,
+                visualDensity: VisualDensity.compact,
+              ),
+            ),
+            if (_activityExpanded) ...<Widget>[
+              const SizedBox(height: 8),
+              Container(
+                width: double.infinity,
+                constraints: const BoxConstraints(maxHeight: 190),
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  color: kReasonBg,
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: kLine),
+                ),
+                child: SingleChildScrollView(
+                  child: Text(
+                    message.activity.join('\n'),
+                    style: TextStyle(color: kDim, fontSize: 13, height: 1.5),
+                  ),
+                ),
+              ),
+            ],
+            const SizedBox(height: 10),
+          ],
+          if (message.reasoning.trim().isNotEmpty) ...<Widget>[
+            OutlinedButton.icon(
+              onPressed: () {
+                setState(() {
+                  _reasoningTouched = true;
+                  _reasoningExpanded = !_reasoningExpanded;
+                });
+              },
+              icon: Icon(
+                _reasoningExpanded
+                    ? Icons.keyboard_arrow_down
+                    : Icons.keyboard_arrow_right,
+                size: 18,
+              ),
+              label: Text(message.isStreaming ? '思考过程（实时）' : '思考过程'),
+              style: OutlinedButton.styleFrom(
+                foregroundColor: kDim,
+                visualDensity: VisualDensity.compact,
+              ),
+            ),
+            if (_reasoningExpanded) ...<Widget>[
+              const SizedBox(height: 8),
+              Container(
+                width: double.infinity,
+                constraints: const BoxConstraints(maxHeight: 190),
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  color: kReasonBg,
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: kLine),
+                ),
+                child: SingleChildScrollView(
+                  reverse: message.isStreaming,
+                  child: Text(
+                    message.reasoning,
+                    style: TextStyle(
+                      color: kDim,
+                      fontSize: 14,
+                      height: 1.5,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+            const SizedBox(height: 10),
+          ],
+          if (message.content.isEmpty && message.isStreaming)
+            SelectableText(
+              '正在思考…',
+              style: TextStyle(fontSize: 16, height: 1.55, color: kDim),
+            )
+          else
+            ..._buildContentSegments(context, message),
+        ],
+      ),
+    );
+  }
+}
+
+final RegExp kFileMarkerPattern = RegExp(r'\[\[file:([^\]\n]+)\]\]');
+
+List<Widget> _buildContentSegments(
+  BuildContext context,
+  ChatMessage message,
+) {
+  String content = message.content;
+  if (message.isStreaming) {
+    final int partial = content.lastIndexOf('[[file:');
+    if (partial >= 0 &&
+        !kFileMarkerPattern.hasMatch(content.substring(partial))) {
+      content = content.substring(0, partial);
+    }
+  }
+  final List<Widget> widgets = <Widget>[];
+  int cursor = 0;
+  for (final RegExpMatch match in kFileMarkerPattern.allMatches(content)) {
+    final String before = content.substring(cursor, match.start).trim();
+    if (before.isNotEmpty) {
+      widgets.addAll(_paragraphBubbles(context, before));
+    }
+    final String name = match.group(1)!.trim();
+    if (name.isNotEmpty && !name.contains('/') && !name.contains('\\')) {
+      widgets.add(_InlineFileCard(name: name));
+      widgets.add(const SizedBox(height: 10));
+    }
+    cursor = match.end;
+  }
+  final String rest = content.substring(cursor).trim();
+  if (rest.isNotEmpty) {
+    widgets.addAll(_paragraphBubbles(context, rest));
+  }
+  if (widgets.isNotEmpty && widgets.last is SizedBox) {
+    widgets.removeLast();
+  }
+  return widgets;
+}
+
+/// Split assistant text into one bubble per paragraph (blank-line separated),
+/// like Muse. Fenced code blocks stay whole; very long paragraphs are
+/// further split at sentence boundaries so no bubble fills the screen.
+List<String> _splitParagraphs(String text) {
+  final List<String> paragraphs = <String>[];
+  final StringBuffer current = StringBuffer();
+  bool inFence = false;
+  void flush() {
+    final String part = current.toString().trim();
+    if (part.isNotEmpty) paragraphs.add(part);
+    current.clear();
+  }
+
+  for (final String line in text.split('\n')) {
+    if (line.trimLeft().startsWith('```')) {
+      if (!inFence) flush();
+      inFence = !inFence;
+      current.writeln(line);
+      if (!inFence) flush();
+      continue;
+    }
+    if (!inFence && line.trim().isEmpty) {
+      flush();
+      continue;
+    }
+    current.writeln(line);
+  }
+  flush();
+
+  final List<String> result = <String>[];
+  for (final String paragraph in paragraphs) {
+    if (paragraph.length <= 360 || paragraph.startsWith('```')) {
+      result.add(paragraph);
+      continue;
+    }
+    final StringBuffer chunk = StringBuffer();
+    final List<String> sentences = <String>[];
+    final StringBuffer sentenceBuffer = StringBuffer();
+    for (final int rune in paragraph.runes) {
+      final String char = String.fromCharCode(rune);
+      sentenceBuffer.write(char);
+      if ('。！？!?'.contains(char)) {
+        sentences.add(sentenceBuffer.toString());
+        sentenceBuffer.clear();
+      }
+    }
+    if (sentenceBuffer.isNotEmpty) sentences.add(sentenceBuffer.toString());
+    for (final String sentence in sentences) {
+      if (sentence.trim().isEmpty) continue;
+      if (chunk.length > 0 && chunk.length + sentence.length > 280) {
+        result.add(chunk.toString().trim());
+        chunk.clear();
+      }
+      chunk.write(sentence);
+    }
+    if (chunk.toString().trim().isNotEmpty) {
+      result.add(chunk.toString().trim());
+    }
+  }
+  return result;
+}
+
+List<Widget> _paragraphBubbles(BuildContext context, String text) {
+  final List<Widget> widgets = <Widget>[];
+  for (final String paragraph in _splitParagraphs(text)) {
+    widgets.add(
+      Align(
+        alignment: Alignment.centerLeft,
+        child: Container(
+          constraints: BoxConstraints(
+            maxWidth: MediaQuery.sizeOf(context).width * 0.88,
+          ),
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+          decoration: BoxDecoration(
+            color: kCard,
+            borderRadius: const BorderRadius.only(
+              topLeft: Radius.circular(6),
+              topRight: Radius.circular(18),
+              bottomLeft: Radius.circular(18),
+              bottomRight: Radius.circular(18),
+            ),
+            border: Border.all(color: kLine),
+          ),
+          child: SelectableText(
+            paragraph,
+            style: TextStyle(fontSize: 16, height: 1.55, color: kText),
+          ),
+        ),
+      ),
+    );
+    widgets.add(const SizedBox(height: 8));
+  }
+  return widgets;
+}
+
+class _InlineFileCard extends StatelessWidget {
+  const _InlineFileCard({required this.name});
+
+  final String name;
+
+  bool get _isImage {
+    final String lower = name.toLowerCase();
+    return lower.endsWith('.png') ||
+        lower.endsWith('.jpg') ||
+        lower.endsWith('.jpeg') ||
+        lower.endsWith('.gif') ||
+        lower.endsWith('.webp');
+  }
+
+  bool get _isApk => name.toLowerCase().endsWith('.apk');
+
+  @override
+  Widget build(BuildContext context) {
+    final _MessageViewState? parent = context
+        .findAncestorStateOfType<_MessageViewState>();
+    final Uri url = ApiClient.serverFileUri(name);
+    final Map<String, String> headers = <String, String>{
+      HttpHeaders.authorizationHeader: ApiClient.serverFilesAuth,
+    };
+    if (_isImage) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          GestureDetector(
+            onTap: () => _showFullImage(context, url, headers),
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(14),
+              child: Image.network(
+                url.toString(),
+                headers: headers,
+                fit: BoxFit.cover,
+                loadingBuilder:
+                    (
+                      BuildContext context,
+                      Widget child,
+                      ImageChunkEvent? progress,
+                    ) {
+                      if (progress == null) return child;
+                      return Container(
+                        width: 220,
+                        height: 160,
+                        color: kReasonBg,
+                        alignment: Alignment.center,
+                        child: const CircularProgressIndicator(),
+                      );
+                    },
+                errorBuilder:
+                    (BuildContext context, Object error, StackTrace? stack) {
+                      return _fileRow(context, parent, failed: true);
+                    },
+              ),
+            ),
+          ),
+          const SizedBox(height: 4),
+          Text(name, style: TextStyle(color: kDim, fontSize: 12)),
+        ],
+      );
+    }
+    return _fileRow(context, parent, failed: false);
+  }
+
+  Widget _fileRow(
+    BuildContext context,
+    _MessageViewState? parent, {
+    required bool failed,
+  }) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      decoration: BoxDecoration(
+        color: kCard,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: kLine),
+      ),
+      child: Row(
+        children: <Widget>[
+          Icon(
+            _isApk
+                ? Icons.android_outlined
+                : _isImage
+                ? Icons.image_outlined
+                : Icons.insert_drive_file_outlined,
+            color: kAccent,
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              failed ? '$name（预览加载失败）' : name,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(fontSize: 15, color: kText),
+            ),
+          ),
+          const SizedBox(width: 8),
+          FilledButton.icon(
+            onPressed: parent == null
+                ? null
+                : () => unawaited(parent.widget.onDownloadFile(name)),
+            icon: const Icon(Icons.download_outlined, size: 18),
+            label: Text(_isApk ? '下载安装' : '下载'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _showFullImage(
+    BuildContext context,
+    Uri url,
+    Map<String, String> headers,
+  ) {
+    showDialog<void>(
+      context: context,
+      builder: (BuildContext context) => Dialog(
+        insetPadding: const EdgeInsets.all(12),
+        child: InteractiveViewer(
+          minScale: 0.5,
+          maxScale: 5,
+          child: Image.network(url.toString(), headers: headers),
+        ),
+      ),
+    );
+  }
+}
+
+class _SearchPage extends StatefulWidget {
+  const _SearchPage({required this.conversations, required this.onPick});
+
+  final List<Conversation> conversations;
+  final void Function(Conversation conversation) onPick;
+
+  @override
+  State<_SearchPage> createState() => _SearchPageState();
+}
+
+class _SearchPageState extends State<_SearchPage> {
+  String _query = '';
+
+  @override
+  Widget build(BuildContext context) {
+    final String q = _query.trim().toLowerCase();
+    final List<({Conversation conversation, ChatMessage message})> hits =
+        <({Conversation conversation, ChatMessage message})>[];
+    if (q.isNotEmpty) {
+      for (final Conversation c in widget.conversations) {
+        for (final ChatMessage m in c.displayMessages) {
+          if (m.content.toLowerCase().contains(q)) {
+            hits.add((conversation: c, message: m));
+          }
+        }
+      }
+    }
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('搜索消息'),
+        backgroundColor: kBg,
+        surfaceTintColor: Colors.transparent,
+      ),
+      body: SafeArea(
+        child: Column(
+          children: <Widget>[
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 10),
+              child: TextField(
+                autofocus: true,
+                decoration: const InputDecoration(
+                  hintText: '输入关键词，跨所有对话搜索',
+                  prefixIcon: Icon(Icons.search),
+                ),
+                onChanged: (String v) => setState(() => _query = v),
+              ),
+            ),
+            Expanded(
+              child: q.isEmpty
+                  ? Center(
+                      child: Text('输入关键词开始搜索', style: TextStyle(color: kDim)),
+                    )
+                  : hits.isEmpty
+                  ? Center(
+                      child: Text('没找到相关消息', style: TextStyle(color: kDim)),
+                    )
+                  : ListView.builder(
+                      itemCount: hits.length,
+                      itemBuilder: (BuildContext context, int index) {
+                        final hit = hits[index];
+                        return ListTile(
+                          title: Text(
+                            hit.conversation.title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          subtitle: Text(
+                            hit.message.content.replaceAll(RegExp(r'\s+'), ' '),
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          onTap: () => widget.onPick(hit.conversation),
+                        );
+                      },
+                    ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _ServerStatusPage extends StatefulWidget {
+  const _ServerStatusPage();
+
+  @override
+  State<_ServerStatusPage> createState() => _ServerStatusPageState();
+}
+
+class _ServerStatusPageState extends State<_ServerStatusPage> {
+  late Future<Map<String, dynamic>> _future;
+
+  @override
+  void initState() {
+    super.initState();
+    _future = ApiClient.fetchServerStatus();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('服务器状态'),
+        backgroundColor: kBg,
+        surfaceTintColor: Colors.transparent,
+        actions: <Widget>[
+          IconButton(
+            onPressed: () =>
+                setState(() => _future = ApiClient.fetchServerStatus()),
+            icon: const Icon(Icons.refresh),
+            tooltip: '刷新',
+          ),
+        ],
+      ),
+      body: SafeArea(
+        child: FutureBuilder<Map<String, dynamic>>(
+          future: _future,
+          builder:
+              (
+                BuildContext context,
+                AsyncSnapshot<Map<String, dynamic>> snapshot,
+              ) {
+                if (snapshot.connectionState == ConnectionState.waiting) {
+                  return const Center(child: CircularProgressIndicator());
+                }
+                if (snapshot.hasError) {
+                  final Object error = snapshot.error!;
+                  return Center(
+                    child: Padding(
+                      padding: const EdgeInsets.all(24),
+                      child: Text(
+                        error is ApiException ? error.message : '拉不到服务器状态：$error',
+                        style: TextStyle(color: kErrorText, height: 1.5),
+                      ),
+                    ),
+                  );
+                }
+                final Map<String, dynamic> d =
+                    snapshot.data ?? <String, dynamic>{};
+                String v(String key) => (d[key] ?? '未知').toString();
+                final List<(String, String)> rows = <(String, String)>[
+                  ('Hermes 网关', v('hermes')),
+                  ('CPU 负载', v('load')),
+                  ('内存', '已用 ${v('mem_used')} / 共 ${v('mem_total')}'),
+                  (
+                    '磁盘',
+                    '已用 ${v('disk_used')} / 共 ${v('disk_total')}（剩 ${v('disk_free')}）',
+                  ),
+                  ('运行时间', v('uptime')),
+                ];
+                return ListView(
+                  padding: const EdgeInsets.all(16),
+                  children: rows
+                      .map(
+                        ((String, String) row) => Card(
+                          elevation: 0,
+                          color: kCard,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(16),
+                            side: BorderSide(color: kLine),
+                          ),
+                          margin: const EdgeInsets.only(bottom: 10),
+                          child: ListTile(
+                            title: Text(row.$1),
+                            subtitle: Text(row.$2),
+                          ),
+                        ),
+                      )
+                      .toList(),
+                );
+              },
+        ),
+      ),
+    );
+  }
+}
+
+class _TasksPage extends StatefulWidget {
+  const _TasksPage();
+
+  @override
+  State<_TasksPage> createState() => _TasksPageState();
+}
+
+class _TasksPageState extends State<_TasksPage> {
+  List<Map<String, dynamic>> _tasks = <Map<String, dynamic>>[];
+  bool _loading = true;
+  String _error = '';
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_load());
+  }
+
+  Future<void> _load() async {
+    setState(() {
+      _loading = true;
+      _error = '';
+    });
+    try {
+      final List<Map<String, dynamic>> tasks = await ApiClient.fetchTasks();
+      if (mounted) {
+        setState(() {
+          _tasks = tasks;
+          _loading = false;
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _loading = false;
+          _error = e is ApiException ? e.message : '拉不到任务：$e';
+        });
+      }
+    }
+  }
+
+  String _describe(Map<String, dynamic> task) {
+    final Map<String, dynamic> sched = task['schedule'] is Map
+        ? Map<String, dynamic>.from(task['schedule'] as Map)
+        : <String, dynamic>{};
+    if (sched['type'] == 'once') {
+      return '一次性 · ${sched['date']} ${sched['time']}';
+    }
+    return '每天 ${sched['time']}';
+  }
+
+  Future<void> _addTask() async {
+    final TextEditingController controller = TextEditingController();
+    String type = 'daily';
+    TimeOfDay time = const TimeOfDay(hour: 9, minute: 0);
+    DateTime date = DateTime.now().add(const Duration(days: 1));
+    final bool? confirmed = await showDialog<bool>(
+      context: context,
+      builder: (BuildContext context) => StatefulBuilder(
+        builder: (BuildContext context, StateSetter setLocal) => AlertDialog(
+          title: const Text('新建定时任务'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                TextField(
+                  controller: controller,
+                  autofocus: true,
+                  maxLines: 3,
+                  decoration: const InputDecoration(
+                    hintText: '到点让 Hermes 做什么？如：汇报今日新闻',
+                  ),
+                ),
+                const SizedBox(height: 14),
+                SegmentedButton<String>(
+                  segments: const <ButtonSegment<String>>[
+                    ButtonSegment<String>(value: 'daily', label: Text('每天')),
+                    ButtonSegment<String>(value: 'once', label: Text('一次性')),
+                  ],
+                  selected: <String>{type},
+                  onSelectionChanged: (Set<String> v) =>
+                      setLocal(() => type = v.first),
+                ),
+                const SizedBox(height: 10),
+                Wrap(
+                  spacing: 8,
+                  children: <Widget>[
+                    OutlinedButton.icon(
+                      icon: const Icon(Icons.access_time, size: 18),
+                      label: Text(
+                        '${time.hour.toString().padLeft(2, '0')}:${time.minute.toString().padLeft(2, '0')}',
+                      ),
+                      onPressed: () async {
+                        final TimeOfDay? picked = await showTimePicker(
+                          context: context,
+                          initialTime: time,
+                        );
+                        if (picked != null) setLocal(() => time = picked);
+                      },
+                    ),
+                    if (type == 'once')
+                      OutlinedButton.icon(
+                        icon: const Icon(Icons.calendar_today_outlined, size: 18),
+                        label: Text(
+                          '${date.year}-${date.month.toString().padLeft(2, '0')}-${date.day.toString().padLeft(2, '0')}',
+                        ),
+                        onPressed: () async {
+                          final DateTime? picked = await showDatePicker(
+                            context: context,
+                            initialDate: date,
+                            firstDate: DateTime.now(),
+                            lastDate: DateTime.now().add(
+                              const Duration(days: 365),
+                            ),
+                          );
+                          if (picked != null) setLocal(() => date = picked);
+                        },
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  '任务存在服务器上，到点服务器自动执行，结果推送到手机并出现在对话里。',
+                  style: TextStyle(color: kDim, fontSize: 13),
+                ),
+              ],
+            ),
+          ),
+          actions: <Widget>[
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(false),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(context).pop(true),
+              child: const Text('保存到服务器'),
+            ),
+          ],
+        ),
+      ),
+    );
+    final String content = controller.text.trim();
+    controller.dispose();
+    if (confirmed != true || content.isEmpty || !mounted) return;
+    String two(int v) => v.toString().padLeft(2, '0');
+    try {
+      await ApiClient.saveTask(<String, dynamic>{
+        'content': content,
+        'schedule': <String, dynamic>{
+          'type': type,
+          'time': '${two(time.hour)}:${two(time.minute)}',
+          'date': '${date.year}-${two(date.month)}-${two(date.day)}',
+        },
+        'enabled': true,
+      });
+      await _load();
+      if (mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(const SnackBar(content: Text('已保存到服务器')));
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(e is ApiException ? e.message : '保存失败：$e')),
+        );
+      }
+    }
+  }
+
+  Future<void> _toggle(Map<String, dynamic> task, bool enabled) async {
+    final Map<String, dynamic> updated = Map<String, dynamic>.from(task);
+    updated['enabled'] = enabled;
+    updated.remove('last_run');
+    updated.remove('created_at');
+    try {
+      await ApiClient.saveTask(updated);
+      await _load();
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(e is ApiException ? e.message : '操作失败：$e')),
+        );
+      }
+    }
+  }
+
+  Future<void> _delete(Map<String, dynamic> task) async {
+    try {
+      await ApiClient.deleteTask((task['id'] ?? '').toString());
+      await _load();
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(e is ApiException ? e.message : '删除失败：$e')),
+        );
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('定时任务')),
+      floatingActionButton: FloatingActionButton.extended(
+        onPressed: _addTask,
+        icon: const Icon(Icons.add),
+        label: const Text('新建'),
+      ),
+      body: _loading
+          ? const Center(child: CircularProgressIndicator())
+          : _error.isNotEmpty
+          ? Center(
+              child: Padding(
+                padding: const EdgeInsets.all(24),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    Text(_error, textAlign: TextAlign.center),
+                    const SizedBox(height: 12),
+                    FilledButton(onPressed: _load, child: const Text('重试')),
+                  ],
+                ),
+              ),
+            )
+          : _tasks.isEmpty
+          ? Center(
+              child: Padding(
+                padding: const EdgeInsets.all(24),
+                child: Text(
+                  '还没有定时任务。点右下「新建」，比如每天早上 9 点汇报今日新闻。',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(color: kDim),
+                ),
+              ),
+            )
+          : RefreshIndicator(
+              onRefresh: _load,
+              child: ListView.builder(
+                padding: const EdgeInsets.fromLTRB(14, 14, 14, 90),
+                itemCount: _tasks.length,
+                itemBuilder: (BuildContext context, int index) {
+                  final Map<String, dynamic> task = _tasks[index];
+                  final bool enabled = task['enabled'] != false;
+                  return Card(
+                    child: ListTile(
+                      title: Text((task['content'] ?? '').toString()),
+                      subtitle: Text(
+                        '${_describe(task)}${task['last_run'] != null ? ' · 上次 ${task['last_run']}' : ''}',
+                      ),
+                      trailing: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: <Widget>[
+                          Switch(
+                            value: enabled,
+                            onChanged: (bool v) => unawaited(_toggle(task, v)),
+                          ),
+                          IconButton(
+                            icon: const Icon(Icons.delete_outline),
+                            onPressed: () => unawaited(_delete(task)),
+                          ),
+                        ],
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ),
+    );
+  }
+}
