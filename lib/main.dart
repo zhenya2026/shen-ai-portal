@@ -1084,7 +1084,7 @@ class ApiClient {
           .timeout(const Duration(seconds: 20));
       request.headers.set(HttpHeaders.acceptHeader, 'application/json');
       request.headers.set(HttpHeaders.authorizationHeader,
-          auth == null || auth.isEmpty ? _serverFilesAuth : auth);
+          _serverFilesAuth);
       if (body != null) {
         final List<int> bytes = utf8.encode(jsonEncode(body));
         request.headers.contentType = ContentType.json;
