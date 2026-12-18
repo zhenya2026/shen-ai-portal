@@ -17,6 +17,16 @@ const List<String> kProviders = <String>[
   '自定义',
 ];
 
+/// 各服务商默认接口地址（base_url），选服务商自动填充，可改；自定义手填。
+const Map<String, String> kProviderBaseUrls = <String, String>{
+  'DeepSeek': 'https://api.deepseek.com/v1',
+  'OpenAI': 'https://api.openai.com/v1',
+  '通义千问': 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+  '智谱 GLM': 'https://open.bigmodel.cn/api/paas/v4',
+  'Kimi': 'https://api.moonshot.cn/v1',
+  '自定义': '',
+};
+
 class ConnectionForm extends StatefulWidget {
   const ConnectionForm({super.key, this.onSaved});
   final VoidCallback? onSaved;
@@ -29,6 +39,7 @@ class _ConnectionFormState extends State<ConnectionForm> {
   final TextEditingController _server = TextEditingController();
   final TextEditingController _gatewayKey = TextEditingController();
   final TextEditingController _modelKey = TextEditingController();
+  final TextEditingController _modelBaseUrl = TextEditingController();
   final TextEditingController _filesUser = TextEditingController();
   final TextEditingController _filesPass = TextEditingController();
   String _provider = 'DeepSeek';
@@ -53,6 +64,9 @@ class _ConnectionFormState extends State<ConnectionForm> {
       _filesPass.text = p.getString('files_pass') ?? '';
       _provider = p.getString('model_provider') ?? 'DeepSeek';
       if (!kProviders.contains(_provider)) _provider = '自定义';
+      _modelBaseUrl.text = p.getString('model_base_url') ??
+          kProviderBaseUrls[_provider] ??
+          '';
       _loaded = true;
     });
   }
@@ -62,6 +76,7 @@ class _ConnectionFormState extends State<ConnectionForm> {
     _server.dispose();
     _gatewayKey.dispose();
     _modelKey.dispose();
+    _modelBaseUrl.dispose();
     _filesUser.dispose();
     _filesPass.dispose();
     super.dispose();
@@ -84,6 +99,7 @@ class _ConnectionFormState extends State<ConnectionForm> {
     await p.setString('api_key', _gatewayKey.text.trim());
     await p.setString('deepseek_key', _modelKey.text.trim());
     await p.setString('model_provider', _provider);
+    await p.setString('model_base_url', _modelBaseUrl.text.trim());
     await p.setString('files_user', _filesUser.text.trim());
     await p.setString('files_pass', _filesPass.text.trim());
     await p.setBool('setup_done', true);
@@ -220,6 +236,9 @@ class _ConnectionFormState extends State<ConnectionForm> {
         _filesPass.text = (m['files_pass'] ?? '').toString();
         final String prov = (m['provider'] ?? 'DeepSeek').toString();
         _provider = kProviders.contains(prov) ? prov : '自定义';
+        _modelBaseUrl.text =
+            (m['model_base_url'] ?? kProviderBaseUrls[_provider] ?? '')
+                .toString();
         _status = '已导入，点测试连接确认后保存';
       });
     } catch (_) {
@@ -232,6 +251,7 @@ class _ConnectionFormState extends State<ConnectionForm> {
       'server': _base,
       'gateway_key': _gatewayKey.text.trim(),
       'provider': _provider,
+      'model_base_url': _modelBaseUrl.text.trim(),
       'model_key': _modelKey.text.trim(),
       'files_user': _filesUser.text.trim(),
       'files_pass': _filesPass.text.trim(),
@@ -291,12 +311,17 @@ class _ConnectionFormState extends State<ConnectionForm> {
                         DropdownMenuItem<String>(value: e, child: Text(e)),
                   )
                   .toList(),
-              onChanged: (String? v) =>
-                  setState(() => _provider = v ?? _provider),
+              onChanged: (String? v) => setState(() {
+                _provider = v ?? _provider;
+                // 选服务商自动填默认接口地址，可再改；自定义清空手填
+                _modelBaseUrl.text = kProviderBaseUrls[_provider] ?? '';
+              }),
             ),
           ],
         ),
         const SizedBox(height: 12),
+        _field(_modelBaseUrl, '模型接口地址（base_url）',
+            hint: '如 https://api.deepseek.com/v1，自定义填你的网址'),
         _field(_modelKey, '模型 API Key（查余额用）', obscure: true),
         _field(_filesUser, '文件库账号（可选）'),
         _field(_filesPass, '文件库密码（可选）', obscure: true),
