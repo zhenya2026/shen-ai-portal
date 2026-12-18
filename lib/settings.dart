@@ -171,7 +171,7 @@ class _SettingsPageState extends State<SettingsPage> {
           ? const Center(child: CircularProgressIndicator())
           : ListView(
               children: <Widget>[
-                const ListTile(title: Text('连接')),
+                Padding(padding: const EdgeInsets.fromLTRB(20, 20, 20, 6), child: Text('连接', style: TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant, fontSize: 13))),
                 ListTile(
                   leading: const Icon(Icons.cloud_outlined),
                   title: const Text('连接与模型'),
@@ -192,8 +192,7 @@ class _SettingsPageState extends State<SettingsPage> {
                     ),
                   ),
                 ),
-                const Divider(),
-                const ListTile(title: Text('配置备份')),
+                Padding(padding: const EdgeInsets.fromLTRB(20, 20, 20, 6), child: Text('配置备份', style: TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant, fontSize: 13))),
                 if (widget.onOpenConfigBackup != null)
                   ListTile(
                     leading: const Icon(Icons.cloud_upload_outlined),
@@ -201,8 +200,7 @@ class _SettingsPageState extends State<SettingsPage> {
                     subtitle: const Text('密码即钥匙：同密码覆盖、新密码新建，可看服务器上有几个备份并删除'),
                     onTap: widget.onOpenConfigBackup,
                   ),
-                const Divider(),
-                const ListTile(title: Text('外观与语言')),
+                Padding(padding: const EdgeInsets.fromLTRB(20, 20, 20, 6), child: Text('外观与语言', style: TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant, fontSize: 13))),
                 SwitchListTile(
                   title: const Text('深色模式'),
                   value: widget.dark,
@@ -223,8 +221,7 @@ class _SettingsPageState extends State<SettingsPage> {
                     },
                   ),
                 ),
-                const Divider(),
-                const ListTile(title: Text('语音与朗读')),
+                Padding(padding: const EdgeInsets.fromLTRB(20, 20, 20, 6), child: Text('语音与朗读', style: TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant, fontSize: 13))),
                 SwitchListTile(
                   title: const Text('回复自动朗读'),
                   value: _autoSpeak,
@@ -255,8 +252,7 @@ class _SettingsPageState extends State<SettingsPage> {
                     onChangeEnd: (double v) => _save('tts_pitch', v),
                   ),
                 ),
-                const Divider(),
-                const ListTile(title: Text('提醒')),
+                Padding(padding: const EdgeInsets.fromLTRB(20, 20, 20, 6), child: Text('提醒', style: TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant, fontSize: 13))),
                 ListTile(
                   title: Text(
                     '余额提醒阈值 ¥${_threshold.toStringAsFixed(0)}',
@@ -271,8 +267,7 @@ class _SettingsPageState extends State<SettingsPage> {
                         _save('balance_threshold', v),
                   ),
                 ),
-                const Divider(),
-                const ListTile(title: Text('存储')),
+                Padding(padding: const EdgeInsets.fromLTRB(20, 20, 20, 6), child: Text('存储', style: TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant, fontSize: 13))),
                 ListTile(
                   leading: const Icon(Icons.cleaning_services_outlined),
                   title: const Text('清除所有缓存'),
@@ -285,11 +280,10 @@ class _SettingsPageState extends State<SettingsPage> {
                   subtitle: const Text('所有站点重新登录'),
                   onTap: _clearLogin,
                 ),
-                const Divider(),
                 const ListTile(
                   leading: Icon(Icons.info_outline),
                   title: Text('关于'),
-                  subtitle: Text('神 v3.23.0 · Hermes 集成入口'),
+                  subtitle: Text('神 v3.24.0 · Hermes 集成入口'),
                 ),
               ],
             ),

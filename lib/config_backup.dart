@@ -228,7 +228,7 @@ class _ConfigBackupPageState extends State<ConfigBackupPage> {
               ],
               if (error.isNotEmpty) ...<Widget>[
                 const SizedBox(height: 8),
-                Text(error, style: const TextStyle(color: Colors.red)),
+                Text(error, style: const TextStyle(color: Color(0xFFFF3B30))),
               ],
             ],
           ),

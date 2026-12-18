@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
+import 'dart:ui' as ui;
 
 import 'package:file_picker/file_picker.dart';
 import 'package:material_ui/material_ui.dart';
@@ -29,38 +30,61 @@ String gFilesUser = kServerFilesUser;
 String gFilesPass = kServerFilesPassword;
 String gProvider = 'DeepSeek';
 
-const Color kAccent = Color(0xFF1665E8);
-const Color kErrorText = Color(0xFF9E2424);
-// Palette globals, swapped on dark-mode toggle (whole app rebuilds).
-Color kBg = const Color(0xFFF8F8F5);
-Color kCard = Colors.white;
-Color kUserBubble = const Color(0xFFE9EEF8);
-Color kErrorBg = const Color(0xFFFCECEC);
-Color kText = const Color(0xFF1E2024);
-Color kDim = const Color(0xFF7A808A);
-Color kLine = const Color(0xFFE2E3E1);
-Color kReasonBg = const Color(0xFFF2F2F0);
+const Color kAccent = Color(0xFF007AFF);
+const Color kErrorText = Color(0xFFFF3B30);
+// Apple-style palette: white base / pure-black dark, swapped on toggle.
+bool kDark = false;
+Color kBg = const Color(0xFFFBFBFC);
+Color kCard = const Color(0xFFF2F2F7);
+Color kUserBubble = const Color(0xFFE8F1FE);
+Color kErrorBg = const Color(0xFFFFE9E8);
+Color kText = const Color(0xFF111111);
+Color kDim = const Color(0xFF8E8E93);
+Color kLine = const Color(0xFFE5E5EA);
+Color kReasonBg = const Color(0xFFF2F2F7);
+Color kGlass = const Color(0xBFFFFFFF);
 
 void applyPalette(bool dark) {
+  kDark = dark;
   if (dark) {
-    kBg = const Color(0xFF131417);
-    kCard = const Color(0xFF1E2024);
-    kUserBubble = const Color(0xFF27334D);
-    kErrorBg = const Color(0xFF3A1E1E);
-    kText = const Color(0xFFF2F2F0);
-    kDim = const Color(0xFF9AA0AA);
-    kLine = const Color(0xFF33363D);
-    kReasonBg = const Color(0xFF232529);
+    kBg = const Color(0xFF000000);
+    kCard = const Color(0xFF1C1C1E);
+    kUserBubble = const Color(0xFF0A3D91);
+    kErrorBg = const Color(0xFF3A1715);
+    kText = const Color(0xFFFFFFFF);
+    kDim = const Color(0xFF98989F);
+    kLine = const Color(0xFF2C2C2E);
+    kReasonBg = const Color(0xFF1C1C1E);
+    kGlass = const Color(0xB31C1C1E);
   } else {
-    kBg = const Color(0xFFF8F8F5);
-    kCard = Colors.white;
-    kUserBubble = const Color(0xFFE9EEF8);
-    kErrorBg = const Color(0xFFFCECEC);
-    kText = const Color(0xFF1E2024);
-    kDim = const Color(0xFF7A808A);
-    kLine = const Color(0xFFE2E3E1);
-    kReasonBg = const Color(0xFFF2F2F0);
+    kBg = const Color(0xFFFBFBFC);
+    kCard = const Color(0xFFF2F2F7);
+    kUserBubble = const Color(0xFFE8F1FE);
+    kErrorBg = const Color(0xFFFFE9E8);
+    kText = const Color(0xFF111111);
+    kDim = const Color(0xFF8E8E93);
+    kLine = const Color(0xFFE5E5EA);
+    kReasonBg = const Color(0xFFF2F2F7);
+    kGlass = const Color(0xBFFFFFFF);
   }
+}
+
+/// Frosted-glass surface (Apple style), dark/light aware.
+Widget glass({required Widget child, double radius = 20}) {
+  return ClipRRect(
+    borderRadius: BorderRadius.circular(radius),
+    child: BackdropFilter(
+      filter: ui.ImageFilter.blur(sigmaX: 18, sigmaY: 18),
+      child: Container(
+        decoration: BoxDecoration(
+          color: kGlass,
+          borderRadius: BorderRadius.circular(radius),
+          border: Border.all(color: kLine.withValues(alpha: 0.7)),
+        ),
+        child: child,
+      ),
+    ),
+  );
 }
 
 Future<void> main() async {
@@ -71,6 +95,21 @@ Future<void> main() async {
     DeviceOrientation.portraitUp,
   ]);
   runApp(const HermesApp());
+}
+
+/// iOS-style elastic scrolling with a small overscroll bounce everywhere.
+class _AppleScrollBehavior extends ScrollBehavior {
+  const _AppleScrollBehavior();
+  @override
+  ScrollPhysics getScrollPhysics(BuildContext context) =>
+      const BouncingScrollPhysics(
+        parent: AlwaysScrollableScrollPhysics(),
+        decelerationRate: ScrollDecelerationRate.fast,
+      );
+  @override
+  Widget buildOverscrollIndicator(
+          BuildContext context, Widget child, ScrollableDetails details) =>
+      child;
 }
 
 class HermesApp extends StatefulWidget {
@@ -111,36 +150,178 @@ class _HermesAppState extends State<HermesApp> {
     final ColorScheme scheme = ColorScheme.fromSeed(
       seedColor: kAccent,
       brightness: _dark ? Brightness.dark : Brightness.light,
-      surface: kCard,
+      surface: kBg,
     );
     return MaterialApp(
       title: '神',
+      scrollBehavior: const _AppleScrollBehavior(),
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
         useMaterial3: true,
-        colorScheme: scheme,
+        brightness: _dark ? Brightness.dark : Brightness.light,
+        colorScheme: scheme.copyWith(
+          primary: kAccent,
+          surface: kBg,
+          onSurface: kText,
+          onSurfaceVariant: kDim,
+          outline: kLine,
+          error: kErrorText,
+        ),
         scaffoldBackgroundColor: kBg,
+        canvasColor: kBg,
+        cardColor: kCard,
+        dividerColor: kLine,
         fontFamilyFallback: const <String>[
           'Noto Sans CJK SC',
           'Noto Sans SC',
-          'Noto Color Emoji',
           'Roboto',
         ],
+        textTheme: TextTheme(
+          headlineMedium: TextStyle(color: kText, fontSize: 28, fontWeight: FontWeight.w700, letterSpacing: -0.5),
+          titleLarge: TextStyle(color: kText, fontSize: 20, fontWeight: FontWeight.w600),
+          titleMedium: TextStyle(color: kText, fontSize: 17, fontWeight: FontWeight.w500),
+          bodyLarge: TextStyle(color: kText, fontSize: 17, height: 1.45),
+          bodyMedium: TextStyle(color: kText, fontSize: 15, height: 1.45),
+          bodySmall: TextStyle(color: kDim, fontSize: 13, height: 1.4),
+          labelLarge: TextStyle(color: kText, fontSize: 15, fontWeight: FontWeight.w500),
+          labelMedium: TextStyle(color: kDim, fontSize: 13),
+          labelSmall: TextStyle(color: kDim, fontSize: 12),
+        ),
+        iconTheme: IconThemeData(color: kText, size: 22),
+        appBarTheme: AppBarTheme(
+          backgroundColor: kGlass,
+          foregroundColor: kText,
+          surfaceTintColor: Colors.transparent,
+          elevation: 0,
+          scrolledUnderElevation: 0,
+          centerTitle: false,
+          titleTextStyle: TextStyle(color: kText, fontSize: 20, fontWeight: FontWeight.w600, letterSpacing: -0.3),
+          iconTheme: IconThemeData(color: kText),
+        ),
+        drawerTheme: DrawerThemeData(
+          backgroundColor: kBg,
+          surfaceTintColor: Colors.transparent,
+          shape: const RoundedRectangleBorder(
+            borderRadius: BorderRadius.horizontal(right: Radius.circular(28)),
+          ),
+        ),
+        cardTheme: CardThemeData(
+          color: kCard,
+          surfaceTintColor: Colors.transparent,
+          elevation: 0,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        ),
+        listTileTheme: ListTileThemeData(
+          textColor: kText,
+          iconColor: kText,
+          subtitleTextStyle: TextStyle(color: kDim, fontSize: 13),
+          titleTextStyle: TextStyle(color: kText, fontSize: 17, fontWeight: FontWeight.w400),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+        ),
+        dialogTheme: DialogThemeData(
+          backgroundColor: kDark ? kCard : Colors.white,
+          surfaceTintColor: Colors.transparent,
+          titleTextStyle: TextStyle(color: kText, fontSize: 18, fontWeight: FontWeight.w600),
+          contentTextStyle: TextStyle(color: kText, fontSize: 15, height: 1.45),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+        ),
+        bottomSheetTheme: BottomSheetThemeData(
+          backgroundColor: kDark ? kCard : Colors.white,
+          surfaceTintColor: Colors.transparent,
+          shape: const RoundedRectangleBorder(
+            borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+          ),
+        ),
+        snackBarTheme: SnackBarThemeData(
+          backgroundColor: kDark ? const Color(0xFF2C2C2E) : const Color(0xFF1C1C1E),
+          contentTextStyle: const TextStyle(color: Colors.white, fontSize: 14),
+          behavior: SnackBarBehavior.floating,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        ),
+        chipTheme: ChipThemeData(
+          backgroundColor: kCard,
+          selectedColor: kAccent,
+          labelStyle: TextStyle(color: kText, fontSize: 13),
+          secondaryLabelStyle: const TextStyle(color: Colors.white, fontSize: 13),
+          side: BorderSide.none,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        ),
+        segmentedButtonTheme: SegmentedButtonThemeData(
+          style: ButtonStyle(
+            backgroundColor: WidgetStateProperty.resolveWith<Color?>(
+              (Set<WidgetState> s) => s.contains(WidgetState.selected) ? kText : kCard),
+            foregroundColor: WidgetStateProperty.resolveWith<Color?>(
+              (Set<WidgetState> s) => s.contains(WidgetState.selected) ? kBg : kText),
+            side: const WidgetStatePropertyAll<BorderSide>(BorderSide.none),
+            shape: WidgetStatePropertyAll<OutlinedBorder>(
+              RoundedRectangleBorder(borderRadius: BorderRadius.circular(14))),
+          ),
+        ),
+        filledButtonTheme: FilledButtonThemeData(
+          style: FilledButton.styleFrom(
+            backgroundColor: kAccent,
+            foregroundColor: Colors.white,
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+            textStyle: const TextStyle(fontSize: 15, fontWeight: FontWeight.w500),
+          ),
+        ),
+        outlinedButtonTheme: OutlinedButtonThemeData(
+          style: OutlinedButton.styleFrom(
+            foregroundColor: kText,
+            backgroundColor: kCard,
+            side: BorderSide.none,
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+            textStyle: const TextStyle(fontSize: 15, fontWeight: FontWeight.w500),
+          ),
+        ),
+        textButtonTheme: TextButtonThemeData(
+          style: TextButton.styleFrom(foregroundColor: kAccent),
+        ),
+        iconButtonTheme: IconButtonThemeData(
+          style: IconButton.styleFrom(foregroundColor: kText),
+        ),
+        switchTheme: SwitchThemeData(
+          thumbColor: const WidgetStatePropertyAll<Color>(Colors.white),
+          trackColor: WidgetStateProperty.resolveWith<Color?>(
+            (Set<WidgetState> s) => s.contains(WidgetState.selected) ? const Color(0xFF34C759) : kLine),
+          trackOutlineColor: const WidgetStatePropertyAll<Color>(Colors.transparent),
+        ),
+        sliderTheme: SliderThemeData(
+          activeTrackColor: kAccent,
+          thumbColor: Colors.white,
+          inactiveTrackColor: kLine,
+        ),
+        progressIndicatorTheme: const ProgressIndicatorThemeData(color: kAccent),
+        dividerTheme: DividerThemeData(color: kLine, thickness: 0.6, space: 1),
         inputDecorationTheme: InputDecorationTheme(
           filled: true,
           fillColor: kCard,
+          hintStyle: TextStyle(color: kDim),
+          labelStyle: TextStyle(color: kDim),
+          prefixIconColor: kDim,
+          suffixIconColor: kDim,
           border: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(14),
-            borderSide: BorderSide(color: kLine),
+            borderRadius: BorderRadius.circular(16),
+            borderSide: BorderSide.none,
           ),
           enabledBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(14),
-            borderSide: BorderSide(color: kLine),
+            borderRadius: BorderRadius.circular(16),
+            borderSide: BorderSide.none,
           ),
           focusedBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(14),
-            borderSide: const BorderSide(color: kAccent),
+            borderRadius: BorderRadius.circular(16),
+            borderSide: const BorderSide(color: kAccent, width: 1.4),
           ),
+        ),
+        pageTransitionsTheme: const PageTransitionsTheme(
+          builders: <TargetPlatform, PageTransitionsBuilder>{
+            TargetPlatform.android: CupertinoPageTransitionsBuilder(),
+            TargetPlatform.iOS: CupertinoPageTransitionsBuilder(),
+            TargetPlatform.macOS: CupertinoPageTransitionsBuilder(),
+            TargetPlatform.windows: CupertinoPageTransitionsBuilder(),
+            TargetPlatform.linux: CupertinoPageTransitionsBuilder(),
+            TargetPlatform.fuchsia: CupertinoPageTransitionsBuilder(),
+          },
         ),
       ),
       home: HomePage(dark: _dark, onToggleDark: _toggleDark),
@@ -3062,60 +3243,25 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         bottom: !webFull,
         child: Column(
           children: <Widget>[
-            if (!webFull)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(14, 8, 14, 4),
-                child: SegmentedButton<int>(
-                segments: const <ButtonSegment<int>>[
-                  ButtonSegment<int>(value: 0, label: Text('对话')),
-                  ButtonSegment<int>(value: 1, label: Text('文件库')),
-                  ButtonSegment<int>(value: 2, label: Text('探索')),
-                ],
-                selected: <int>{_tab},
-                onSelectionChanged: (Set<int> selected) {
-                  setState(() => _tab = selected.first);
-                  if (_tab == 1) {
-                    unawaited(_refreshFiles());
-                    unawaited(_refreshServerFiles());
-                  }
-                },
-                style: ButtonStyle(
-                  backgroundColor: WidgetStateProperty.resolveWith<Color?>(
-                    (Set<WidgetState> states) =>
-                        states.contains(WidgetState.selected) ? kText : kCard,
-                  ),
-                  foregroundColor: WidgetStateProperty.resolveWith<Color?>(
-                    (Set<WidgetState> states) =>
-                        states.contains(WidgetState.selected)
-                        ? Colors.white
-                        : kText,
-                  ),
-                ),
-                ),
-              ),
             if (!webFull) _buildHeader(),
             Expanded(
-              child: IndexedStack(
-                index: _tab,
+              child: Stack(
                 children: <Widget>[
-                  _buildChatPage(),
-                  _buildFilesPage(),
-                  PortalPage(
-                    active: _tab == 2,
-                    dark: widget.dark,
-                    onWebModeChanged: (bool web) {
-                      if (mounted && _portalWeb != web) {
-                        setState(() => _portalWeb = web);
-                      }
-                    },
-                    onDownloadSaved: () => unawaited(_refreshFiles()),
-                    onSelectMainTab: (int tab) {
-                      setState(() => _tab = tab);
-                      if (tab == 1) {
-                        unawaited(_refreshFiles());
-                        unawaited(_refreshServerFiles());
-                      }
-                    },
+                  _tabPage(0, _buildChatPage()),
+                  _tabPage(1, _buildFilesPage()),
+                  _tabPage(
+                    2,
+                    PortalPage(
+                      active: _tab == 2,
+                      dark: widget.dark,
+                      onWebModeChanged: (bool web) {
+                        if (mounted && _portalWeb != web) {
+                          setState(() => _portalWeb = web);
+                        }
+                      },
+                      onDownloadSaved: () => unawaited(_refreshFiles()),
+                      onSelectMainTab: (int tab) => _selectTab(tab),
+                    ),
                   ),
                 ],
               ),
@@ -3126,122 +3272,272 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     );
   }
 
+  void _selectTab(int tab) {
+    setState(() => _tab = tab);
+    if (tab == 1) {
+      unawaited(_refreshFiles());
+      unawaited(_refreshServerFiles());
+    }
+  }
+
+  /// Smooth Apple-style tab transition; keeps every page alive.
+  Widget _tabPage(int index, Widget child) {
+    final bool active = _tab == index;
+    return Positioned.fill(
+      child: IgnorePointer(
+        ignoring: !active,
+        child: AnimatedOpacity(
+          opacity: active ? 1 : 0,
+          duration: const Duration(milliseconds: 280),
+          curve: Curves.easeOutCubic,
+          child: AnimatedSlide(
+            offset: active ? Offset.zero : const Offset(0.03, 0),
+            duration: const Duration(milliseconds: 320),
+            curve: Curves.easeOutCubic,
+            child: child,
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _openSettings() async {
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (BuildContext ctx) => SettingsPage(
+          dark: widget.dark,
+          onToggleDark: widget.onToggleDark,
+          onOpenConfigBackup: () => Navigator.of(ctx).push(
+            MaterialPageRoute<void>(
+              builder: (_) => ConfigBackupPage(
+                serverRoot: Uri.parse(gFilesUrl)
+                    .replace(path: '', query: null)
+                    .toString(),
+                authHeader: ApiClient.serverFilesAuth,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    final SharedPreferences prefs = await SharedPreferences.getInstance();
+    _settings = await AppSettings.load();
+    unawaited(_refreshBalance());
+    if (mounted) {
+      setState(() {
+        _autoSpeak = prefs.getBool('auto_speak') ?? _autoSpeak;
+        _balanceThreshold = prefs.getDouble('balance_threshold') ?? 5;
+      });
+    }
+  }
+
+  void _openBackup() {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => ConfigBackupPage(
+          serverRoot:
+              Uri.parse(gFilesUrl).replace(path: '', query: null).toString(),
+          authHeader: ApiClient.serverFilesAuth,
+        ),
+      ),
+    );
+  }
+
+
   Widget _buildConversationDrawer() {
+    Widget section(String label) => Padding(
+          padding: const EdgeInsets.fromLTRB(24, 18, 24, 6),
+          child: Text(label,
+              style: TextStyle(color: kDim, fontSize: 13, letterSpacing: 0.4)),
+        );
+    Widget item(IconData icon, String label,
+        {bool selected = false, required VoidCallback onTap}) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 1),
+        child: ListTile(
+          dense: false,
+          visualDensity: const VisualDensity(vertical: -1),
+          leading: Icon(icon, size: 23, color: kText),
+          title: Text(label,
+              style: TextStyle(
+                  color: kText,
+                  fontSize: 17,
+                  fontWeight: selected ? FontWeight.w600 : FontWeight.w400)),
+          selected: selected,
+          selectedTileColor: kCard,
+          shape:
+              RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+          onTap: onTap,
+        ),
+      );
+    }
+
     return Drawer(
+      width: 330,
       child: SafeArea(
         child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
+            const Padding(
+              padding: EdgeInsets.fromLTRB(24, 18, 24, 2),
+              child: Text('神',
+                  style: TextStyle(
+                      fontSize: 28,
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: -0.5)),
+            ),
+            Expanded(
+              child: ListView(
+                padding: EdgeInsets.zero,
+                children: <Widget>[
+                  section('版块'),
+                  item(Icons.chat_bubble_outline, '对话',
+                      selected: _tab == 0, onTap: () {
+                    Navigator.of(context).pop();
+                    _selectTab(0);
+                  }),
+                  item(Icons.folder_outlined, '文件库',
+                      selected: _tab == 1, onTap: () {
+                    Navigator.of(context).pop();
+                    _selectTab(1);
+                  }),
+                  item(Icons.explore_outlined, '探索',
+                      selected: _tab == 2, onTap: () {
+                    Navigator.of(context).pop();
+                    _selectTab(2);
+                  }),
+                  item(Icons.dns_outlined, '服务器', onTap: () {
+                    Navigator.of(context).pop();
+                    unawaited(_openStatus());
+                  }),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(24, 16, 24, 0),
+                    child: Divider(height: 1, color: kLine),
+                  ),
+                  section('更多'),
+                  item(Icons.settings_outlined, '设置', onTap: () {
+                    Navigator.of(context).pop();
+                    unawaited(_openSettings());
+                  }),
+                  item(Icons.schedule_outlined, '定时任务', onTap: () {
+                    Navigator.of(context).pop();
+                    _openTasks();
+                  }),
+                  item(Icons.cloud_outlined, '配置备份', onTap: () {
+                    Navigator.of(context).pop();
+                    _openBackup();
+                  }),
+                  item(Icons.ios_share_outlined, '导出对话', onTap: () {
+                    Navigator.of(context).pop();
+                    unawaited(_exportCurrent());
+                  }),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(24, 16, 24, 0),
+                    child: Divider(height: 1, color: kLine),
+                  ),
+                  section('旁聊'),
+                  for (final Conversation conversation
+                      in _sortedConversations)
+                    Padding(
+                      padding:
+                          const EdgeInsets.symmetric(horizontal: 12, vertical: 1),
+                      child: ListTile(
+                        selected: conversation.id == _currentConversationId,
+                        selectedTileColor: kCard,
+                        shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(14)),
+                        title: Text(
+                          conversation.title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: kText,
+                            fontSize: 16,
+                            fontWeight:
+                                conversation.id == _currentConversationId
+                                    ? FontWeight.w600
+                                    : FontWeight.w400,
+                          ),
+                        ),
+                        subtitle: Text(
+                          _requests.containsKey(conversation.id)
+                              ? '正在思考…'
+                              : conversation.preview,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(color: kDim, fontSize: 13),
+                        ),
+                        trailing: Text(
+                          _formatConversationTime(conversation.updatedAt),
+                          style: TextStyle(color: kDim, fontSize: 12),
+                        ),
+                        onTap: () {
+                          Navigator.of(context).pop();
+                          _selectTab(0);
+                          _switchConversation(conversation);
+                        },
+                        onLongPress: () =>
+                            _showConversationMenu(conversation),
+                      ),
+                    ),
+                  const SizedBox(height: 12),
+                ],
+              ),
+            ),
             Padding(
-              padding: const EdgeInsets.fromLTRB(16, 14, 12, 10),
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 14),
               child: Row(
                 children: <Widget>[
-                  const Expanded(
-                    child: Text(
-                      '对话',
-                      style: TextStyle(
-                        fontSize: 22,
-                        fontWeight: FontWeight.w700,
+                  glass(
+                    radius: 24,
+                    child: IconButton(
+                      onPressed: () {
+                        Navigator.of(context).pop();
+                        unawaited(_openSettings());
+                      },
+                      icon: const Icon(Icons.settings_outlined),
+                      tooltip: '设置',
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: glass(
+                      radius: 24,
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(24),
+                        onTap: () {
+                          Navigator.of(context).pop();
+                          _openSearch();
+                        },
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 16, vertical: 14),
+                          child: Row(
+                            children: <Widget>[
+                              Icon(Icons.search, size: 20, color: kDim),
+                              const SizedBox(width: 8),
+                              Text('搜索',
+                                  style: TextStyle(color: kDim, fontSize: 15)),
+                            ],
+                          ),
+                        ),
                       ),
                     ),
                   ),
-                  FilledButton.icon(
-                    onPressed: () {
-                      Navigator.of(context).pop();
-                      _newConversation();
-                    },
-                    icon: const Icon(Icons.add, size: 18),
-                    label: const Text('新建旁聊'),
+                  const SizedBox(width: 10),
+                  glass(
+                    radius: 24,
+                    child: IconButton(
+                      onPressed: () {
+                        Navigator.of(context).pop();
+                        _selectTab(0);
+                        _newConversation();
+                      },
+                      icon: const Icon(Icons.edit_outlined),
+                      tooltip: '新建旁聊',
+                    ),
                   ),
                 ],
-              ),
-            ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
-              child: Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: <Widget>[
-                  OutlinedButton.icon(
-                    onPressed: () {
-                      Navigator.of(context).pop();
-                      _openSearch();
-                    },
-                    icon: const Icon(Icons.search, size: 18),
-                    label: const Text('搜索消息'),
-                  ),
-                  OutlinedButton.icon(
-                    onPressed: () {
-                      Navigator.of(context).pop();
-                      unawaited(_exportCurrent());
-                    },
-                    icon: const Icon(Icons.ios_share_outlined, size: 18),
-                    label: const Text('导出对话'),
-                  ),
-                  OutlinedButton.icon(
-                    onPressed: () {
-                      Navigator.of(context).pop();
-                      _openTasks();
-                    },
-                    icon: const Icon(Icons.schedule_outlined, size: 18),
-                    label: const Text('定时任务'),
-                  ),
-                  OutlinedButton.icon(
-                    onPressed: () {
-                      Navigator.of(context).pop();
-                      _openStatus();
-                    },
-                    icon: const Icon(Icons.monitor_heart_outlined, size: 18),
-                    label: const Text('服务器状态'),
-                  ),
-                ],
-              ),
-            ),
-            Divider(height: 1, color: kLine),
-            Expanded(
-              child: ListView.builder(
-                itemCount: _sortedConversations.length,
-                itemBuilder: (BuildContext context, int index) {
-                  final Conversation conversation = _sortedConversations[index];
-                  final bool selected =
-                      conversation.id == _currentConversationId;
-                  return ListTile(
-                    selected: selected,
-                    selectedTileColor: kUserBubble,
-                    title: Text(
-                      conversation.title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontWeight: selected
-                            ? FontWeight.w700
-                            : FontWeight.w500,
-                      ),
-                    ),
-                    subtitle: Text(
-                      _requests.containsKey(conversation.id)
-                          ? '正在思考…'
-                          : conversation.preview,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                    trailing: Text(
-                      _formatConversationTime(conversation.updatedAt),
-                      style: TextStyle(color: kDim, fontSize: 12),
-                    ),
-                    onTap: () {
-                      Navigator.of(context).pop();
-                      _switchConversation(conversation);
-                    },
-                    onLongPress: () => _showConversationMenu(conversation),
-                  );
-                },
-              ),
-            ),
-            Padding(
-              padding: EdgeInsets.all(14),
-              child: Text(
-                '长按对话可改名或删除。每个对话独立上下文，本地保存。',
-                style: TextStyle(color: kDim, fontSize: 13),
               ),
             ),
           ],
@@ -3251,97 +3547,62 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   Widget _buildHeader() {
-    return Container(
-      padding: const EdgeInsets.fromLTRB(16, 10, 12, 8),
-      decoration: BoxDecoration(
-        border: Border(bottom: BorderSide(color: kLine)),
-      ),
-      child: Row(
-        children: <Widget>[
-          IconButton.outlined(
-            onPressed: () => _scaffoldKey.currentState?.openDrawer(),
-            icon: const Icon(Icons.chat_bubble_outline),
-            tooltip: '对话列表',
-          ),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: <Widget>[
-                Text(
-                  _conversation.title,
+    final String title = _tab == 0
+        ? _conversation.title
+        : _tab == 1
+            ? '文件库'
+            : '探索';
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(14, 8, 14, 6),
+      child: glass(
+        radius: 24,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+          child: Row(
+            children: <Widget>[
+              IconButton(
+                onPressed: () => _scaffoldKey.currentState?.openDrawer(),
+                icon: const Icon(Icons.menu),
+                tooltip: '导航',
+              ),
+              Expanded(
+                child: Text(
+                  title,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    fontSize: 22,
-                    fontWeight: FontWeight.w700,
-                  ),
+                  style: TextStyle(
+                      color: kText,
+                      fontSize: 19,
+                      fontWeight: FontWeight.w600,
+                      letterSpacing: -0.3),
                 ),
-              ],
-            ),
-          ),
-          IconButton.outlined(
-            onPressed: () async {
-              final bool turningOff = _autoSpeak;
-              setState(() => _autoSpeak = !_autoSpeak);
-              if (turningOff) await _stopTts();
-              final SharedPreferences prefs =
-                  await SharedPreferences.getInstance();
-              await prefs.setBool('auto_speak', _autoSpeak);
-              _showSnack(_autoSpeak ? '回复自动朗读已开' : '回复自动朗读已关');
-            },
-            icon: Icon(
-              _autoSpeak
-                  ? Icons.volume_up_outlined
-                  : Icons.volume_off_outlined,
-            ),
-            tooltip: '回复自动朗读',
-          ),
-          const SizedBox(width: 8),
-          IconButton.outlined(
-            onPressed: () => unawaited(widget.onToggleDark()),
-            icon: Icon(
-              widget.dark ? Icons.light_mode_outlined : Icons.dark_mode_outlined,
-            ),
-            tooltip: widget.dark ? '切浅色' : '切深色',
-          ),
-          const SizedBox(width: 8),
-          IconButton.outlined(
-            onPressed: () async {
-              await Navigator.of(context).push(
-                MaterialPageRoute<void>(
-                  builder: (BuildContext ctx) => SettingsPage(
-                    dark: widget.dark,
-                    onToggleDark: widget.onToggleDark,
-                    onOpenConfigBackup: () => Navigator.of(ctx).push(
-                      MaterialPageRoute<void>(
-                        builder: (_) => ConfigBackupPage(
-                          serverRoot: Uri.parse(gFilesUrl)
-                              .replace(path: '', query: null)
-                              .toString(),
-                          authHeader: ApiClient.serverFilesAuth,
-                        ),
-                      ),
-                    ),
-                  ),
+              ),
+              if (_tab == 0)
+                IconButton(
+                  onPressed: () async {
+                    final bool turningOff = _autoSpeak;
+                    setState(() => _autoSpeak = !_autoSpeak);
+                    if (turningOff) await _stopTts();
+                    final SharedPreferences prefs =
+                        await SharedPreferences.getInstance();
+                    await prefs.setBool('auto_speak', _autoSpeak);
+                    _showSnack(_autoSpeak ? '回复自动朗读已开' : '回复自动朗读已关');
+                  },
+                  icon: Icon(_autoSpeak
+                      ? Icons.volume_up_outlined
+                      : Icons.volume_off_outlined),
+                  tooltip: '回复自动朗读',
                 ),
-              );
-              final SharedPreferences prefs =
-                  await SharedPreferences.getInstance();
-              _settings = await AppSettings.load();
-              unawaited(_refreshBalance());
-              if (mounted) {
-                setState(() {
-                  _autoSpeak = prefs.getBool('auto_speak') ?? _autoSpeak;
-                  _balanceThreshold =
-                      prefs.getDouble('balance_threshold') ?? 5;
-                });
-              }
-            },
-            icon: const Icon(Icons.settings_outlined),
-            tooltip: '设置',
+              IconButton(
+                onPressed: () => unawaited(widget.onToggleDark()),
+                icon: Icon(widget.dark
+                    ? Icons.light_mode_outlined
+                    : Icons.dark_mode_outlined),
+                tooltip: widget.dark ? '切浅色' : '切深色',
+              ),
+            ],
           ),
-        ],
+        ),
       ),
     );
   }
@@ -3508,8 +3769,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                   decoration: BoxDecoration(
                     shape: BoxShape.circle,
                     color: _listening ? kErrorText : kCard,
-                    border: Border.all(color: kLine),
-                  ),
+                    ),
                   child: Icon(
                     _listening ? Icons.mic : Icons.mic_none_outlined,
                     color: _listening ? Colors.white : kText,
@@ -4058,8 +4318,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       elevation: 0,
       color: kCard,
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(16),
-        side: BorderSide(color: kLine),
+        borderRadius: BorderRadius.circular(20),
       ),
       margin: const EdgeInsets.only(bottom: 10),
       child: Padding(
@@ -4129,8 +4388,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       elevation: 0,
       color: kCard,
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(16),
-        side: BorderSide(color: kLine),
+        borderRadius: BorderRadius.circular(20),
       ),
       margin: const EdgeInsets.only(bottom: 10),
       child: Padding(
@@ -5465,10 +5723,10 @@ class _ServerStatusPageState extends State<_ServerStatusPage> {
   }
 
   Color _dotColor(_ServerEntry e) {
-    if (e.checking) return Colors.grey;
+    if (e.checking) return const Color(0xFF8E8E93);
     if (e.pingMs == null) return kErrorText;
-    if (e.pingMs! > 800) return Colors.orange;
-    return Colors.green;
+    if (e.pingMs! > 800) return const Color(0xFFFF9500);
+    return const Color(0xFF34C759);
   }
 
   @override

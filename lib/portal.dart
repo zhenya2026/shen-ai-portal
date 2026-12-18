@@ -150,6 +150,7 @@ class _PortalPageState extends State<PortalPage> with WidgetsBindingObserver {
   // site.key -> {color:int, glyph:String, image:String(本地路径)}
   Map<String, Map<String, dynamic>> _iconOverrides = <String, Map<String, dynamic>>{};
   bool _dragMode = false;
+  String _query = '';
   // 探索页图标本地缓存：下载到 App 缓存目录，打开读本地；
   // 设置里清缓存会删缓存目录，下次打开自动重新下载。
   final Map<String, File> _iconCache = <String, File>{};
@@ -670,8 +671,8 @@ class _PortalPageState extends State<PortalPage> with WidgetsBindingObserver {
                 onTap: () => Navigator.pop(ctx, 'reset'),
               ),
             ListTile(
-              leading: const Icon(Icons.delete_outline, color: Colors.red),
-              title: const Text('删除', style: TextStyle(color: Colors.red)),
+              leading: const Icon(Icons.delete_outline, color: Color(0xFFFF3B30)),
+              title: const Text('删除', style: TextStyle(color: Color(0xFFFF3B30))),
               subtitle: Text(isCustom ? '删除这个站点' : '从探索页移除，可在「添加」里恢复'),
               onTap: () => Navigator.pop(ctx, 'delete'),
             ),
@@ -1048,7 +1049,7 @@ class _PortalPageState extends State<PortalPage> with WidgetsBindingObserver {
     final Widget body = Column(
       mainAxisAlignment: MainAxisAlignment.center,
       children: <Widget>[
-        _icon(s, 48),
+        _icon(s, 52),
         const SizedBox(height: 6),
         Text(s.name, style: const TextStyle(fontSize: 12), maxLines: 1, overflow: TextOverflow.ellipsis),
       ],
@@ -1118,7 +1119,7 @@ class _PortalPageState extends State<PortalPage> with WidgetsBindingObserver {
                 padding: EdgeInsets.fromLTRB(16, 12, 16, 4),
                 child: Align(
                   alignment: Alignment.centerLeft,
-                  child: Text('恢复已删除的内置站点', style: TextStyle(fontSize: 13, color: Color(0xFF7A808A))),
+                  child: Text('恢复已删除的内置站点', style: TextStyle(fontSize: 13, color: Theme.of(context).colorScheme.onSurfaceVariant)),
                 ),
               ),
               for (final PortalSite s in hidden)
@@ -1151,13 +1152,15 @@ class _PortalPageState extends State<PortalPage> with WidgetsBindingObserver {
         mainAxisAlignment: MainAxisAlignment.center,
         children: <Widget>[
           Container(
-            width: 48,
-            height: 48,
+            width: 52,
+            height: 52,
             decoration: BoxDecoration(
-              color: const Color(0xFFE8EAED),
-              borderRadius: BorderRadius.circular(58 * 0.28),
+              color: Theme.of(context).cardColor,
+              borderRadius: BorderRadius.circular(15),
             ),
-            child: const Icon(Icons.add, size: 30, color: Color(0xFF5F6368)),
+            child: Icon(Icons.add,
+                size: 28,
+                color: Theme.of(context).colorScheme.onSurfaceVariant),
           ),
           const SizedBox(height: 6),
           const Text('添加', style: TextStyle(fontSize: 12), maxLines: 1),
@@ -1178,7 +1181,7 @@ class _PortalPageState extends State<PortalPage> with WidgetsBindingObserver {
             width: double.infinity,
             color: cand.isNotEmpty ? const Color(0x1A2563EB) : null,
             padding: const EdgeInsets.fromLTRB(16, 14, 16, 8),
-            child: Text(title, style: const TextStyle(fontSize: 13, color: Color(0xFF7A808A))),
+            child: Text(title, style: TextStyle(fontSize: 13, color: Theme.of(context).colorScheme.onSurfaceVariant)),
           ),
         ),
         GridView.count(
@@ -1186,8 +1189,8 @@ class _PortalPageState extends State<PortalPage> with WidgetsBindingObserver {
           shrinkWrap: true,
           physics: const NeverScrollableScrollPhysics(),
           padding: const EdgeInsets.symmetric(horizontal: 12),
-          mainAxisSpacing: 6,
-          crossAxisSpacing: 6,
+          mainAxisSpacing: 14,
+          crossAxisSpacing: 8,
           childAspectRatio: 0.78,
           children: tiles,
         ),
@@ -1235,9 +1238,27 @@ class _PortalPageState extends State<PortalPage> with WidgetsBindingObserver {
   Widget _gridView() {
     Widget tileFor(PortalSite s) => _tile(s);
 
+    final String q = _query.trim().toLowerCase();
+    bool match(PortalSite s) =>
+        q.isEmpty ||
+        s.name.toLowerCase().contains(q) ||
+        s.domain.toLowerCase().contains(q);
     return ListView(
+      physics: const BouncingScrollPhysics(
+          parent: AlwaysScrollableScrollPhysics()),
       children: <Widget>[
         if (_tabs.isNotEmpty) _siteChips(),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 10, 16, 2),
+          child: TextField(
+            onChanged: (String v) => setState(() => _query = v),
+            decoration: const InputDecoration(
+              hintText: '搜索站点',
+              prefixIcon: Icon(Icons.search),
+              contentPadding: EdgeInsets.symmetric(vertical: 10),
+            ),
+          ),
+        ),
         Padding(
           padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
           child: Row(
@@ -1245,7 +1266,7 @@ class _PortalPageState extends State<PortalPage> with WidgetsBindingObserver {
               Expanded(
                 child: Text(
                     _dragMode ? '拖动模式：拖图标换位置，可拖到别的分组' : '长按图标弹出菜单',
-                    style: const TextStyle(fontSize: 12, color: Color(0xFF7A808A))),
+                    style: TextStyle(fontSize: 12, color: Theme.of(context).colorScheme.onSurfaceVariant)),
               ),
               if (_dragMode)
                 FilledButton(
@@ -1257,16 +1278,17 @@ class _PortalPageState extends State<PortalPage> with WidgetsBindingObserver {
           ),
         ),
         for (final String g in kPortalGroups)
-          if (g == '我的站点' || _sitesIn(g).isNotEmpty)
+          if ((g == '我的站点' && q.isEmpty) ||
+              _sitesIn(g).where(match).isNotEmpty)
             _grid(g, <Widget>[
-              ..._sitesIn(g).map(tileFor),
-              if (g == '我的站点') _addTile(),
+              ..._sitesIn(g).where(match).map(tileFor),
+              if (g == '我的站点' && q.isEmpty) _addTile(),
             ]),
         const Padding(
           padding: EdgeInsets.all(16),
           child: Text(
             '点图标在 App 内全屏打开，可同时开多个；网页右边缘小按钮展开页签切换。登录态保留。长按图标可编辑网址、修改图标、拖动排序或删除；删掉的内置站点可在「添加」里恢复。',
-            style: TextStyle(fontSize: 12, color: Color(0xFF7A808A)),
+            style: TextStyle(fontSize: 12, color: Theme.of(context).colorScheme.onSurfaceVariant),
           ),
         ),
       ],
