@@ -5,6 +5,7 @@ import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Color
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
@@ -155,7 +156,10 @@ object GeckoPortal {
                         result.success(true)
                     }
                     "setDark" -> {
-                        setDark(call.argument<Boolean>("dark") ?: false)
+                        setDark(
+                            call.argument<Boolean>("dark") ?: false,
+                            call.argument<Boolean>("force") ?: false
+                        )
                         result.success(true)
                     }
                     "clearCache" -> {
@@ -195,7 +199,10 @@ object GeckoPortal {
     }
 
     private fun ensureRuntime(context: Context, darkMode: Boolean): GeckoRuntime {
-        runtime?.let { return it }
+        runtime?.let {
+            if (dark != darkMode) setDark(darkMode)
+            return it
+        }
         val settings = GeckoRuntimeSettings.Builder()
             .javaScriptEnabled(true)
             .preferredColorScheme(
@@ -209,16 +216,100 @@ object GeckoPortal {
         return rt
     }
 
-    private fun setDark(darkMode: Boolean) {
-        if (dark == darkMode) return
+    private fun setDark(darkMode: Boolean, force: Boolean = false) {
+        val changed = dark != darkMode
         dark = darkMode
+        views.values.forEach {
+            try {
+                it.get()?.setBackgroundColor(if (darkMode) Color.rgb(17, 17, 17) else Color.WHITE)
+            } catch (_: Exception) {}
+        }
         val rt = runtime ?: return
+        // 每次都重申，不能因本地 dark 标记相同就跳过：runtime 可能先于
+        // Flutter 读到持久化开关而以浅色创建，标记与内核实际状态会脱节。
         rt.settings.setPreferredColorScheme(
             if (darkMode) GeckoRuntimeSettings.COLOR_SCHEME_DARK
             else GeckoRuntimeSettings.COLOR_SCHEME_LIGHT
         )
-        // prefers-color-scheme 变化后刷新已打开标签即时生效（同 Firefox 行为）。
-        sessions.values.forEach { try { if (it.isOpen) it.reload() } catch (_: Exception) {} }
+        if (!changed && !force) return
+        // 先让支持 prefers-color-scheme 的站点走原生深色；刷新后仍是
+        // 白底的站点（自带浅色主题，如 Antigravity）在 onPageStop
+        // 再注入强制深色兜底。切回浅色刷新即移除兜底。
+        sessions.values.forEach { session ->
+            try {
+                if (session.isOpen) {
+                    if (!darkMode) removeForceDark(session)
+                    session.reload()
+                }
+            } catch (_: Exception) {}
+        }
+    }
+
+    private fun runScript(session: GeckoSession, script: String) {
+        try {
+            if (session.isOpen) session.loadUri("javascript:" + Uri.encode(script))
+        } catch (_: Exception) {}
+    }
+
+    private fun removeForceDark(session: GeckoSession) {
+        runScript(
+            session,
+            "(function(){try{if(window.__hermesDarkObserver){" +
+                "window.__hermesDarkObserver.disconnect();" +
+                "delete window.__hermesDarkObserver;}" +
+                "var e=document.getElementById('hermes-force-dark');" +
+                "if(e)e.remove();}catch(e){}})();"
+        )
+    }
+
+    /**
+     * 强制深色兜底：preferredColorScheme 只是告诉站点「用户偏好深色」，
+     * 站点自带浅色主题/不理会该偏好时仍是白底。这里按页面实际背景
+     * 亮度判断——已是深色不动，仍浅色才整页反色（图片/视频/画布
+     * 二次反色保原样），并用 MutationObserver 防 SPA 重渲染摘掉样式。
+     */
+    private fun applyForceDark(session: GeckoSession) {
+        if (dark != true) return
+        val script = """
+            (function(){try{
+              var id='hermes-force-dark';
+              function lum(c){var m=(c||'').match(/[\d.]+/g);
+                if(!m||m.length<3)return null;
+                var a=m.length>3?parseFloat(m[3]):1;
+                if(a<0.05)return null;
+                return (0.2126*m[0]+0.7152*m[1]+0.0722*m[2])/255;}
+              function apply(){
+                var old=document.getElementById(id);
+                var cs=getComputedStyle(document.documentElement);
+                var bs=document.body?getComputedStyle(document.body):cs;
+                var l=lum(bs.backgroundColor);
+                if(l===null)l=lum(cs.backgroundColor);
+                var alreadyDark=(l!==null&&l<0.35)||
+                  document.documentElement.classList.contains('dark')||
+                  (document.body&&document.body.classList.contains('dark'));
+                if(alreadyDark){if(old)old.remove();return;}
+                if(!old){
+                  old=document.createElement('style');
+                  old.id=id;
+                  old.textContent='html{background:#111!important;'+
+                    'filter:invert(1) hue-rotate(180deg)!important}'+
+                    'img,video,canvas,iframe{'+
+                    'filter:invert(1) hue-rotate(180deg)!important}';
+                  (document.head||document.documentElement).appendChild(old);
+                }
+              }
+              apply();
+              if(window.__hermesDarkObserver)window.__hermesDarkObserver.disconnect();
+              var obs=new MutationObserver(function(){apply();});
+              obs.observe(document.documentElement,
+                {attributes:true,attributeFilter:['class','style'],childList:true});
+              if(document.head)obs.observe(document.head,{childList:true});
+              if(document.body)obs.observe(document.body,
+                {attributes:true,attributeFilter:['class','style']});
+              window.__hermesDarkObserver=obs;
+            }catch(e){}})();
+        """.trimIndent()
+        runScript(session, script)
     }
 
     private fun emit(method: String, tid: String, value: Any?) {
@@ -231,7 +322,10 @@ object GeckoPortal {
     }
 
     fun sessionFor(context: Context, tid: String, url: String, darkMode: Boolean): GeckoSession {
-        sessions[tid]?.let { return it }
+        sessions[tid]?.let {
+            if (dark != darkMode) setDark(darkMode)
+            return it
+        }
         val rt = ensureRuntime(context, darkMode)
         if (dark != darkMode) setDark(darkMode)
         // TikTok 移动网页版游客只能刷几条就弹登录墙；桌面模式游客可刷更多。
@@ -332,6 +426,7 @@ object GeckoPortal {
 
             override fun onPageStop(session: GeckoSession, success: Boolean) {
                 emit("progress", tid, 100)
+                if (success) applyForceDark(session)
             }
         }
         session.contentDelegate = object : GeckoSession.ContentDelegate {
@@ -641,6 +736,7 @@ object GeckoPortal {
 
         init {
             val session = sessionFor(context, tid, url, darkMode)
+            geckoView.setBackgroundColor(if (darkMode) Color.rgb(17, 17, 17) else Color.WHITE)
             geckoView.setSession(session)
             // 软键盘：GeckoView 默认不抢焦点，Flutter 平台视图里点输入框不弹键盘。
             geckoView.isFocusable = true

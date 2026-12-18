@@ -58,6 +58,7 @@ const String _kOverrideKey = 'portal_builtin_overrides';
 const String _kOrderKey = 'portal_order';
 const String _kGroupKey = 'portal_groups';
 const String _kIconKey = 'portal_icon_overrides';
+const String _kHiddenBuiltinKey = 'portal_hidden_builtin_sites';
 const List<String> kPortalGroups = <String>['AI 助手', '常用网站', '我的站点'];
 
 /// 默认分组：按域名/名称关键词判组，判不出进「我的站点」。
@@ -137,12 +138,18 @@ class PortalPage extends StatefulWidget {
 class _PortalPageState extends State<PortalPage> with WidgetsBindingObserver {
   final List<_OpenTab> _tabs = <_OpenTab>[];
   final List<PortalSite> _custom = <PortalSite>[];
+  final Set<String> _hiddenBuiltin = <String>{}; // 已删除的内置站点 name，可从添加入口恢复
   final Map<String, String> _overrides = <String, String>{};
   List<String> _order = <String>[]; // 图标顺序（site.key），拖拽后保存
   Map<String, String> _groups = <String, String>{}; // site.key -> 分组
   // site.key -> {color:int, glyph:String, image:String(本地路径)}
   Map<String, Map<String, dynamic>> _iconOverrides = <String, Map<String, dynamic>>{};
-  bool _dragMode = false; // 长按菜单选「拖动排序」后进入，避免长按冲突
+  bool _dragMode = false;
+  // 探索页图标本地缓存：下载到 App 缓存目录，打开读本地；
+  // 设置里清缓存会删缓存目录，下次打开自动重新下载。
+  final Map<String, File> _iconCache = <String, File>{};
+  final Set<String> _iconLoading = <String>{};
+  Directory? _iconCacheDir; // 长按菜单选「拖动排序」后进入，避免长按冲突
   int _current = -1; // -1 = 入口网格
   bool _chromeVisible = false; // 网页模式下浮层页签是否展开
   Timer? _chromeTimer;
@@ -153,9 +160,12 @@ class _PortalPageState extends State<PortalPage> with WidgetsBindingObserver {
 
   /// 暗色同步到网页：Gecko 内核 prefers-color-scheme 跟随 App，
   /// 支持暗色的站点自动变暗；原生侧刷新已打开标签即时生效。
-  Future<void> _applyDarkToTabs() async {
+  Future<void> _applyDarkToTabs({bool force = false}) async {
     try {
-      await _gecko.invokeMethod<bool>('setDark', <String, bool>{'dark': widget.dark});
+      await _gecko.invokeMethod<bool>(
+        'setDark',
+        <String, dynamic>{'dark': widget.dark, 'force': force},
+      );
     } catch (_) {}
   }
 
@@ -195,10 +205,12 @@ class _PortalPageState extends State<PortalPage> with WidgetsBindingObserver {
   void didUpdateWidget(PortalPage oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.dark != widget.dark) {
-      _applyDarkToTabs();
+      _applyDarkToTabs(force: true);
     }
-    if (!oldWidget.active && widget.active && _current >= 0) {
-      _focusCurrent();
+    if (!oldWidget.active && widget.active) {
+      // 回到探索页时再同步一次，防止开关在别的页面切换时原生侧漏收。
+      _applyDarkToTabs();
+      if (_current >= 0) _focusCurrent();
     }
     if (oldWidget.active && !widget.active) {
       // 切到对话/文件库：全部网页暂停（含视频），不再后台发热。
@@ -240,6 +252,7 @@ class _PortalPageState extends State<PortalPage> with WidgetsBindingObserver {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _sendDownloadDir();
+    _applyDarkToTabs();
     _geckoEvents.setMethodCallHandler((MethodCall call) async {
       final Map<dynamic, dynamic> args = call.arguments as Map<dynamic, dynamic>;
       final String tid = (args['tid'] ?? '') as String;
@@ -336,6 +349,14 @@ class _PortalPageState extends State<PortalPage> with WidgetsBindingObserver {
             MapEntry<String, Map<String, dynamic>>(k, Map<String, dynamic>.from(v as Map)));
       }
     } catch (_) {}
+    try {
+      final String? hidden = prefs.getString(_kHiddenBuiltinKey);
+      if (hidden != null && hidden.isNotEmpty) {
+        _hiddenBuiltin
+          ..clear()
+          ..addAll((jsonDecode(hidden) as List<dynamic>).map((dynamic e) => e.toString()));
+      }
+    } catch (_) {}
     final String? raw = prefs.getString(_kCustomKey);
     if (raw == null || raw.isEmpty) { if (mounted) setState(() {}); return; }
     try {
@@ -368,6 +389,11 @@ class _PortalPageState extends State<PortalPage> with WidgetsBindingObserver {
         .map((PortalSite s) => <String, String>{'id': s.id ?? '', 'name': s.name, 'url': s.url})
         .toList());
     await prefs.setString(_kCustomKey, raw);
+  }
+
+  Future<void> _saveHiddenBuiltin() async {
+    final SharedPreferences prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_kHiddenBuiltinKey, jsonEncode(_hiddenBuiltin.toList()));
   }
 
   void _open(PortalSite site) {
@@ -523,9 +549,9 @@ class _PortalPageState extends State<PortalPage> with WidgetsBindingObserver {
             (PortalSite x) => x.name == site.name,
             orElse: () => site,
           );
-    final bool hasDefault = isCustom ||
-        _overrides.containsKey(site.name) ||
-        _iconOverrides.containsKey(site.key);
+    final bool hasDefault = !isCustom &&
+        (_overrides.containsKey(site.name) ||
+            _iconOverrides.containsKey(site.key));
     final String? action = await showModalBottomSheet<String>(
       context: context,
       builder: (BuildContext ctx) => SafeArea(
@@ -549,18 +575,19 @@ class _PortalPageState extends State<PortalPage> with WidgetsBindingObserver {
               subtitle: const Text('进入拖动模式，拖图标换位置，点完成退出'),
               onTap: () => Navigator.pop(ctx, 'drag'),
             ),
-            if (isCustom)
-              ListTile(
-                leading: const Icon(Icons.delete_outline, color: Colors.red),
-                title: const Text('删除', style: TextStyle(color: Colors.red)),
-                onTap: () => Navigator.pop(ctx, 'delete'),
-              )
-            else if (hasDefault)
+            if (!isCustom && hasDefault)
               ListTile(
                 leading: const Icon(Icons.restart_alt),
                 title: const Text('恢复默认'),
+                subtitle: const Text('恢复默认网址和图标'),
                 onTap: () => Navigator.pop(ctx, 'reset'),
               ),
+            ListTile(
+              leading: const Icon(Icons.delete_outline, color: Colors.red),
+              title: const Text('删除', style: TextStyle(color: Colors.red)),
+              subtitle: Text(isCustom ? '删除这个站点' : '从探索页移除，可在「添加」里恢复'),
+              onTap: () => Navigator.pop(ctx, 'delete'),
+            ),
           ],
         ),
       ),
@@ -585,25 +612,24 @@ class _PortalPageState extends State<PortalPage> with WidgetsBindingObserver {
       await prefs.setString(_kOverrideKey, jsonEncode(_overrides));
       await _saveIconOverrides();
     } else if (action == 'delete') {
+      final int ti = _tabs.indexWhere((_OpenTab t) => t.site.key == site.key);
       setState(() {
-        _custom.removeWhere((PortalSite x) => x.id == site.id);
-        _iconOverrides.remove(site.key);
-        final int ti = _tabs.indexWhere((_OpenTab t) => t.site.key == site.key);
-        if (ti >= 0) {
-          try {
-            _gecko.invokeMethod<bool>('close', <String, String>{'tid': _tabs[ti].tid});
-          } catch (_) {}
-          _tabs.removeAt(ti);
-          if (_tabs.isEmpty) {
-            _current = -1;
-          } else if (_current >= _tabs.length) {
-            _current = _tabs.length - 1;
-          }
+        if (isCustom) {
+          _custom.removeWhere((PortalSite x) => x.id == site.id);
+          _iconOverrides.remove(site.key);
+        } else {
+          // 内置站点只隐藏不真删，网址/图标改动保留，恢复时原样回来。
+          _hiddenBuiltin.add(site.name);
         }
       });
+      if (ti >= 0) _close(ti);
       _notifyWebMode();
-      await _saveCustom();
-      await _saveIconOverrides();
+      if (isCustom) {
+        await _saveCustom();
+        await _saveIconOverrides();
+      } else {
+        await _saveHiddenBuiltin();
+      }
     }
   }
 
@@ -766,8 +792,8 @@ class _PortalPageState extends State<PortalPage> with WidgetsBindingObserver {
   }
 
   List<PortalSite> get _allSites => <PortalSite>[
-        ...kAiSites.map(_effective),
-        ...kWebSites.map(_effective),
+        ...kAiSites.where((PortalSite s) => !_hiddenBuiltin.contains(s.name)).map(_effective),
+        ...kWebSites.where((PortalSite s) => !_hiddenBuiltin.contains(s.name)).map(_effective),
         ..._custom,
       ];
 
@@ -832,6 +858,57 @@ class _PortalPageState extends State<PortalPage> with WidgetsBindingObserver {
     return PortalSite(s.name, url, Uri.tryParse(url)?.host ?? s.domain, s.color, s.glyph);
   }
 
+  Future<Directory> _faviconDir() async {
+    if (_iconCacheDir != null) return _iconCacheDir!;
+    final Directory cache = await getApplicationCacheDirectory();
+    final Directory dir = Directory('${cache.path}/portal_favicons');
+    if (!await dir.exists()) await dir.create(recursive: true);
+    _iconCacheDir = dir;
+    return dir;
+  }
+
+  String _faviconName(PortalSite site) =>
+      '${site.domain.replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '_')}.png';
+
+  void _ensureIconCached(PortalSite site) {
+    if (_iconCache.containsKey(site.domain) ||
+        _iconLoading.contains(site.domain)) {
+      return;
+    }
+    _iconLoading.add(site.domain);
+    () async {
+      try {
+        final Directory dir = await _faviconDir();
+        final File f = File('${dir.path}/${_faviconName(site)}');
+        if (await f.exists() && await f.length() > 0) {
+          _iconCache[site.domain] = f;
+        } else {
+          final HttpClient client = HttpClient();
+          try {
+            final HttpClientRequest req = await client.getUrl(Uri.parse(
+                'https://www.google.com/s2/favicons?domain=${site.domain}&sz=128'));
+            final HttpClientResponse resp = await req.close();
+            if (resp.statusCode == 200) {
+              final List<int> bytes = await resp
+                  .fold<List<int>>(<int>[], (List<int> a, List<int> b) => a..addAll(b));
+              if (bytes.isNotEmpty) {
+                await f.writeAsBytes(bytes, flush: true);
+                _iconCache[site.domain] = f;
+              }
+            }
+          } finally {
+            client.close(force: true);
+          }
+        }
+      } catch (_) {
+        // 下不到就显示字母兜底，下次打开再试。
+      } finally {
+        _iconLoading.remove(site.domain);
+        if (mounted && _iconCache.containsKey(site.domain)) setState(() {});
+      }
+    }();
+  }
+
   Widget _icon(PortalSite site, double size) {
     final Map<String, dynamic>? ov = _iconOverrides[site.key];
     final String? imagePath = ov?['image'] as String?;
@@ -863,19 +940,28 @@ class _PortalPageState extends State<PortalPage> with WidgetsBindingObserver {
               errorBuilder: (BuildContext c, Object e, StackTrace? st) => fallback())
           : ov != null
               ? fallback()
-              : Image.network(
-                  'https://www.google.com/s2/favicons?domain=${site.domain}&sz=128',
-                  fit: BoxFit.cover,
-                  errorBuilder: (BuildContext c, Object e, StackTrace? st) => fallback(),
-                ),
+              : _cachedIcon(site, fallback),
     );
+  }
+
+  Widget _cachedIcon(PortalSite site, Widget Function() fallback) {
+    final File? f = _iconCache[site.domain];
+    if (f != null) {
+      return Image.file(f, fit: BoxFit.cover,
+          errorBuilder: (BuildContext c, Object e, StackTrace? st) {
+        _iconCache.remove(site.domain);
+        return fallback();
+      });
+    }
+    _ensureIconCached(site);
+    return fallback();
   }
 
   Widget _tile(PortalSite s) {
     final Widget body = Column(
       mainAxisAlignment: MainAxisAlignment.center,
       children: <Widget>[
-        _icon(s, 58),
+        _icon(s, 48),
         const SizedBox(height: 6),
         Text(s.name, style: const TextStyle(fontSize: 12), maxLines: 1, overflow: TextOverflow.ellipsis),
       ],
@@ -919,16 +1005,67 @@ class _PortalPageState extends State<PortalPage> with WidgetsBindingObserver {
     );
   }
 
+  Future<void> _addMenu() async {
+    if (_hiddenBuiltin.isEmpty) {
+      await _editCustom();
+      return;
+    }
+    final List<PortalSite> hidden = kAiSites
+        .followedBy(kWebSites)
+        .where((PortalSite s) => _hiddenBuiltin.contains(s.name))
+        .toList();
+    final String? action = await showModalBottomSheet<String>(
+      context: context,
+      builder: (BuildContext ctx) => SafeArea(
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              ListTile(
+                leading: const Icon(Icons.add),
+                title: const Text('添加自定义站点'),
+                onTap: () => Navigator.pop(ctx, 'add'),
+              ),
+              const Divider(height: 1),
+              const Padding(
+                padding: EdgeInsets.fromLTRB(16, 12, 16, 4),
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: Text('恢复已删除的内置站点', style: TextStyle(fontSize: 13, color: Color(0xFF7A808A))),
+                ),
+              ),
+              for (final PortalSite s in hidden)
+                ListTile(
+                  leading: _icon(_effective(s), 36),
+                  title: Text(s.name),
+                  subtitle: Text(_effective(s).url, maxLines: 1, overflow: TextOverflow.ellipsis),
+                  trailing: const Icon(Icons.restart_alt),
+                  onTap: () => Navigator.pop(ctx, 'restore:${s.name}'),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (!mounted || action == null) return;
+    if (action == 'add') {
+      await _editCustom();
+    } else if (action.startsWith('restore:')) {
+      setState(() => _hiddenBuiltin.remove(action.substring('restore:'.length)));
+      await _saveHiddenBuiltin();
+    }
+  }
+
   Widget _addTile() {
     return InkWell(
-      onTap: () => _editCustom(),
+      onTap: () => _addMenu(),
       borderRadius: BorderRadius.circular(16),
       child: Column(
         mainAxisAlignment: MainAxisAlignment.center,
         children: <Widget>[
           Container(
-            width: 58,
-            height: 58,
+            width: 48,
+            height: 48,
             decoration: BoxDecoration(
               color: const Color(0xFFE8EAED),
               borderRadius: BorderRadius.circular(58 * 0.28),
@@ -958,13 +1095,13 @@ class _PortalPageState extends State<PortalPage> with WidgetsBindingObserver {
           ),
         ),
         GridView.count(
-          crossAxisCount: 4,
+          crossAxisCount: 5,
           shrinkWrap: true,
           physics: const NeverScrollableScrollPhysics(),
           padding: const EdgeInsets.symmetric(horizontal: 12),
-          mainAxisSpacing: 14,
-          crossAxisSpacing: 10,
-          childAspectRatio: 0.82,
+          mainAxisSpacing: 6,
+          crossAxisSpacing: 6,
+          childAspectRatio: 0.78,
           children: tiles,
         ),
       ],
@@ -1033,14 +1170,15 @@ class _PortalPageState extends State<PortalPage> with WidgetsBindingObserver {
           ),
         ),
         for (final String g in kPortalGroups)
-          _grid(g, <Widget>[
-            ..._sitesIn(g).map(tileFor),
-            if (g == '我的站点') _addTile(),
-          ]),
+          if (g == '我的站点' || _sitesIn(g).isNotEmpty)
+            _grid(g, <Widget>[
+              ..._sitesIn(g).map(tileFor),
+              if (g == '我的站点') _addTile(),
+            ]),
         const Padding(
           padding: EdgeInsets.all(16),
           child: Text(
-            '点图标在 App 内全屏打开，可同时开多个；网页右边缘小按钮展开页签切换。登录态保留。长按图标可编辑网址、修改图标、拖动排序，我的站点还可删除。',
+            '点图标在 App 内全屏打开，可同时开多个；网页右边缘小按钮展开页签切换。登录态保留。长按图标可编辑网址、修改图标、拖动排序或删除；删掉的内置站点可在「添加」里恢复。',
             style: TextStyle(fontSize: 12, color: Color(0xFF7A808A)),
           ),
         ),

@@ -64,6 +64,8 @@ void applyPalette(bool dark) {
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  PaintingBinding.instance.imageCache.maximumSizeBytes = 32 << 20;
+  PaintingBinding.instance.imageCache.maximumSize = 100;
   await SystemChrome.setPreferredOrientations(<DeviceOrientation>[
     DeviceOrientation.portraitUp,
   ]);
@@ -210,9 +212,11 @@ class ChatMessage {
     this.canRetry = false,
     this.isStreaming = false,
     this.imagePath = '',
+    List<String>? imagePaths,
     List<String>? activity,
     DateTime? createdAt,
   }) : id = id ?? DateTime.now().microsecondsSinceEpoch.toString(),
+       imagePaths = imagePaths ?? (imagePath.isEmpty ? <String>[] : <String>[imagePath]),
        activity = activity ?? <String>[],
        createdAt = createdAt ?? DateTime.now();
 
@@ -224,6 +228,7 @@ class ChatMessage {
   final bool canRetry;
   bool isStreaming;
   final String imagePath;
+  final List<String> imagePaths;
   List<String> activity;
   final DateTime createdAt;
 
@@ -237,6 +242,7 @@ class ChatMessage {
     'isStreaming': isStreaming,
     'createdAt': createdAt.toIso8601String(),
     'imagePath': imagePath,
+    'imagePaths': imagePaths,
     'activity': activity,
   };
 
@@ -247,6 +253,9 @@ class ChatMessage {
       content: (json['content'] ?? '').toString(),
       reasoning: (json['reasoning'] ?? '').toString(),
       imagePath: (json['imagePath'] ?? '').toString(),
+      imagePaths: json['imagePaths'] is List
+          ? (json['imagePaths'] as List).map((dynamic e) => e.toString()).toList()
+          : null,
       isError: json['isError'] == true,
       canRetry: json['canRetry'] == true,
       isStreaming: json['isStreaming'] == true,
@@ -256,6 +265,12 @@ class ChatMessage {
       createdAt: DateTime.tryParse((json['createdAt'] ?? '').toString()),
     );
   }
+}
+
+class _PendingImage {
+  _PendingImage(this.file, this.bytes);
+  final File file;
+  final List<int> bytes;
 }
 
 class Conversation {
@@ -1561,6 +1576,58 @@ class ApiClient {
     await _basicJson('DELETE', '/notifications/$id');
   }
 
+  static Future<void> restartGateway() async {
+    await _basicJson('POST', '/restart', <String, dynamic>{});
+  }
+
+  // Real TCP connect timing = ping in ms; null = unreachable.
+  static Future<int?> pingHost(String host, int port) async {
+    final Stopwatch sw = Stopwatch()..start();
+    try {
+      final Socket sock = await Socket.connect(host, port,
+          timeout: const Duration(seconds: 5));
+      sw.stop();
+      sock.destroy();
+      return sw.elapsedMilliseconds;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Future<String> resolveIp(String host) async {
+    try {
+      final List<InternetAddress> addrs = await InternetAddress.lookup(host)
+          .timeout(const Duration(seconds: 5));
+      return addrs.isEmpty ? host : addrs.first.address;
+    } catch (_) {
+      return host;
+    }
+  }
+
+  static Future<String> ipGeo(String ip) async {
+    try {
+      final HttpClient client = HttpClient()
+        ..connectionTimeout = const Duration(seconds: 6);
+      final HttpClientRequest req = await client
+          .getUrl(Uri.parse('https://ipwho.is/$ip'))
+          .timeout(const Duration(seconds: 8));
+      final HttpClientResponse resp =
+          await req.close().timeout(const Duration(seconds: 8));
+      final String text = await resp.transform(utf8.decoder).join();
+      client.close(force: true);
+      final dynamic d = jsonDecode(text);
+      if (d is Map && d['success'] == true) {
+        return <String>[
+          (d['country'] ?? '').toString(),
+          (d['region'] ?? '').toString(),
+          (d['city'] ?? '').toString(),
+          ((d['connection'] as Map?)?['isp'] ?? '').toString(),
+        ].where((String e) => e.isNotEmpty).join(' · ');
+      }
+    } catch (_) {}
+    return '归属地查询失败';
+  }
+
   static Future<Map<String, dynamic>> fetchServerStatus() async {
     final HttpClient client = HttpClient()
       ..connectionTimeout = const Duration(seconds: 20);
@@ -1767,8 +1834,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   final TextEditingController _inputController = TextEditingController();
+  final List<_PendingImage> _pendingImages = <_PendingImage>[];
   final ScrollController _chatScrollController = ScrollController();
   List<StoredFile> _files = <StoredFile>[];
+  String _fileQuery = '';
   bool _filesLoading = false;
   List<ServerFile> _serverFiles = <ServerFile>[];
   bool _serverFilesLoading = false;
@@ -1780,6 +1849,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   double? _balanceValue;
   double _balanceThreshold = 5;
   bool _listening = false;
+  bool _voiceCall = false;
   String _speechStatus = '';
   StreamSubscription<dynamic>? _speechSub;
   Timer? _notifTimer;
@@ -1862,7 +1932,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     );
     unawaited(_pollNotifications());
     _notifTimer = Timer.periodic(
-      const Duration(seconds: 60),
+      const Duration(seconds: 180),
       (_) => unawaited(_pollNotifications()),
     );
     _listenSpeechEvents();
@@ -2025,11 +2095,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           case 'ready':
             setState(() {
               _listening = true;
-              _speechStatus = '正在听…松开结束';
+              _speechStatus = '正在听…再点麦克风结束';
             });
             break;
           case 'speaking':
-            setState(() => _speechStatus = '正在听…松开结束');
+            setState(() => _speechStatus = '正在听…再点麦克风结束');
             break;
           case 'partial':
             setState(() {
@@ -2046,7 +2116,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           case 'final':
             setState(() {
               _listening = false;
-              _speechStatus = '';
+              _speechStatus = _voiceCall ? '通话中…' : '';
               if (text.trim().isNotEmpty) {
                 _inputController.text = text.trim();
                 _inputController.selection = TextSelection.collapsed(
@@ -2054,6 +2124,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 );
               }
             });
+            if (_voiceCall && text.trim().isNotEmpty && !_busy) {
+              _inputController.clear();
+              unawaited(_sendUserText(text.trim()));
+            } else if (_voiceCall && text.trim().isEmpty) {
+              unawaited(Future<void>.delayed(
+                  const Duration(milliseconds: 600), _startSpeech));
+            }
             break;
           case 'error':
             setState(() {
@@ -2402,8 +2479,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   Future<void> _sendFromInput() async {
+    if (_busy) return;
     final String text = _inputController.text.trim();
-    if (text.isEmpty || _busy) return;
+    if (_pendingImages.isNotEmpty) {
+      await _sendPendingImages(text);
+      return;
+    }
+    if (text.isEmpty) return;
     _inputController.clear();
     await _sendUserText(text);
   }
@@ -2591,7 +2673,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     _maybeCompact(conversation);
     _ensureWaitTimer();
     _scrollChatToBottom(force: true);
-    int lastBubbleCount = 0;
     void onProgress(String content, String reasoning,
         [List<String> activity = const <String>[], int serverUpdatedAt = 0]) {
           placeholder.content = content;
@@ -2604,15 +2685,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           request.hasContent = content.trim().isNotEmpty;
           if (mounted && _currentConversationId == conversation.id) {
             setState(() {});
-            // A new paragraph bubble appeared: always follow to the bottom
-            // so the user reads top-to-bottom without scrolling back up.
-            final int bubbleCount = _splitParagraphs(content).length;
-            if (bubbleCount > lastBubbleCount) {
-              lastBubbleCount = bubbleCount;
-              _scrollChatToBottom(force: true);
-            } else {
-              _scrollChatToBottom();
-            }
+            // Anchor at the reply's first sentence: never force-scroll
+            // while streaming. Only follow if the user is already at
+            // the bottom; scrolling up to read is never overridden.
+            _scrollChatToBottom();
           }
           unawaited(_persistConversations());
     }
@@ -2659,7 +2735,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       await _persistConversations(force: true);
       _scrollChatToBottom();
       unawaited(_refreshBalance());
-      if (_autoSpeak && _currentConversationId == conversation.id) {
+      if (_voiceCall && _currentConversationId == conversation.id) {
+        unawaited(_speak(result.content));
+        final int secs = (result.content.length / 4).ceil().clamp(2, 60);
+        unawaited(Future<void>.delayed(Duration(seconds: secs), () {
+          if (_voiceCall && !_busy && mounted) unawaited(_startSpeech());
+        }));
+      } else if (_autoSpeak && _currentConversationId == conversation.id) {
         unawaited(_speak(result.content));
       }
     } catch (e) {
@@ -2952,18 +3034,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 ),
               ),
             if (!webFull) _buildHeader(),
-            if (!webFull)
-              InkWell(
-                onTap: _refreshBalance,
-              child: Container(
-                width: double.infinity,
-                padding: const EdgeInsets.fromLTRB(16, 4, 16, 6),
-                child: Text(
-                  _balanceText,
-                  style: TextStyle(color: kDim, fontSize: 13),
-                ),
-                ),
-              ),
             if (!webFull && _balanceValue != null && _balanceValue! < _balanceThreshold)
               Container(
                 width: double.infinity,
@@ -3245,33 +3315,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             },
           ),
         ),
-        SizedBox(
-          height: 44,
-          child: ListView(
-            scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.symmetric(horizontal: 12),
-            children: <Widget>[
-              for (int i = 0; i < _quickCommands.length; i++)
-                Padding(
-                  padding: const EdgeInsets.only(right: 8),
-                  child: GestureDetector(
-                    onLongPress: () => unawaited(_editQuickCommand(i)),
-                    child: ActionChip(
-                      label: Text(_quickCommands[i]),
-                      onPressed: _busy
-                          ? null
-                          : () => unawaited(_sendUserText(_quickCommands[i])),
-                    ),
-                  ),
-                ),
-              ActionChip(
-                avatar: const Icon(Icons.add, size: 16),
-                label: const Text('快捷'),
-                onPressed: () => unawaited(_editQuickCommand(null)),
-              ),
-            ],
-          ),
-        ),
         if (_speechStatus.isNotEmpty)
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 2, 16, 4),
@@ -3319,6 +3362,54 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               ],
             ),
           ),
+        if (_pendingImages.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 2, 12, 0),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                Text('待发送图片 ${_pendingImages.length} 张，可继续添加或打字，点发送一起发',
+                    style: TextStyle(color: kDim, fontSize: 12.5)),
+                const SizedBox(height: 6),
+                SizedBox(
+                  height: 72,
+                  child: ListView.separated(
+                    scrollDirection: Axis.horizontal,
+                    itemCount: _pendingImages.length,
+                    separatorBuilder: (_, __) => const SizedBox(width: 8),
+                    itemBuilder: (BuildContext c, int i) => Stack(
+                      children: <Widget>[
+                        ClipRRect(
+                          borderRadius: BorderRadius.circular(12),
+                          child: Image.file(_pendingImages[i].file,
+                              width: 72, height: 72, fit: BoxFit.cover),
+                        ),
+                        Positioned(
+                          top: 2,
+                          right: 2,
+                          child: GestureDetector(
+                            onTap: () => setState(
+                                () => _pendingImages.removeAt(i)),
+                            child: Container(
+                              width: 22,
+                              height: 22,
+                              decoration: const BoxDecoration(
+                                color: Color(0xAA000000),
+                                shape: BoxShape.circle,
+                              ),
+                              child: const Icon(Icons.close,
+                                  size: 14, color: Colors.white),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
         Padding(
           padding: const EdgeInsets.fromLTRB(12, 4, 12, 12),
           child: Row(
@@ -3330,9 +3421,26 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 tooltip: '发图片 / 上传文件',
               ),
               const SizedBox(width: 8),
+              IconButton.outlined(
+                onPressed: () {
+                  setState(() => _voiceCall = !_voiceCall);
+                  if (_voiceCall) {
+                    _showSnack('实时通话已开：说话即可，回复会朗读');
+                    unawaited(_startSpeech());
+                  } else {
+                    _showSnack('实时通话已关');
+                    unawaited(_stopSpeech());
+                    unawaited(_stopTts());
+                  }
+                },
+                icon: Icon(_voiceCall ? Icons.call_end : Icons.call_outlined,
+                    color: _voiceCall ? kErrorText : null),
+                tooltip: '实时通话',
+              ),
+              const SizedBox(width: 8),
               GestureDetector(
-                onLongPressStart: (_) => unawaited(_startSpeech()),
-                onLongPressEnd: (_) => unawaited(_stopSpeech()),
+                onTap: () => unawaited(
+                    _listening ? _stopSpeech() : _startSpeech()),
                 child: Container(
                   width: 48,
                   height: 48,
@@ -3459,12 +3567,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           children: <Widget>[
             ListTile(
               leading: const Icon(Icons.photo_library_outlined),
-              title: const Text('发图片（相册）'),
+              title: const Text('选图片（可多选，进待传区）'),
               onTap: () => Navigator.of(context).pop('gallery'),
             ),
             ListTile(
               leading: const Icon(Icons.photo_camera_outlined),
-              title: const Text('拍照发给它看'),
+              title: const Text('拍照添加（进待传区）'),
               onTap: () => Navigator.of(context).pop('camera'),
             ),
             ListTile(
@@ -3480,73 +3588,79 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     if (action == 'upload') {
       await _uploadToServer();
     } else if (action == 'gallery') {
-      await _pickAndSendImage();
+      await _pickImagesToPending();
     } else if (action == 'camera') {
-      await _takePhotoAndSend();
+      await _takePhotoToPending();
     }
   }
 
-  Future<void> _pickAndSendImage() async {
+  void _addPendingImage(File file, List<int> bytes) {
+    if (bytes.length > 8 * 1024 * 1024) {
+      _showSnack('有图片超过 8MB，已跳过。');
+      return;
+    }
+    setState(() {
+      _tab = 0;
+      _pendingImages.add(_PendingImage(file, bytes));
+    });
+  }
+
+  Future<void> _pickImagesToPending() async {
     try {
-      final PlatformFile? picked = await FilePicker.pickFile(
-        type: FileType.image,
-      );
-      if (picked == null) return;
-      final List<int> bytes = await picked.readAsBytes();
-      final File saved = await FileLibrary.importBytes(picked.name, bytes);
-      await _sendImage(saved, bytes);
+      final List<PlatformFile> picked =
+          await FilePicker.pickFiles(type: FileType.image);
+      for (final PlatformFile p in picked) {
+        final List<int> bytes = await p.readAsBytes();
+        final File saved = await FileLibrary.importBytes(p.name, bytes);
+        _addPendingImage(saved, bytes);
+      }
+      if (picked.isNotEmpty) {
+        _showSnack('已加入待传区 ${_pendingImages.length} 张，点发送才发');
+      }
     } catch (e) {
       _showSnack('选图失败：$e');
     }
   }
 
-  Future<void> _takePhotoAndSend() async {
+  Future<void> _takePhotoToPending() async {
     try {
       const MethodChannel channel = MethodChannel('hermes/files');
       final String? path = await channel.invokeMethod<String>('takePhoto');
       if (path == null) return;
-      final File photo = File(path);
-      final List<int> bytes = await photo.readAsBytes();
+      final List<int> bytes = await File(path).readAsBytes();
       final File saved = await FileLibrary.importBytes(
         '拍照-${DateTime.now().millisecondsSinceEpoch}.jpg',
         bytes,
       );
-      await _sendImage(saved, bytes);
+      _addPendingImage(saved, bytes);
+      _showSnack('已加入待传区 ${_pendingImages.length} 张，点发送才发');
     } catch (e) {
       _showSnack('拍照失败：$e');
     }
   }
 
-  Future<void> _sendImage(File imageFile, List<int> bytes) async {
-    if (_busy) {
-      _showSnack('正在等回复，稍后再发。');
-      return;
-    }
-    if (bytes.length > 8 * 1024 * 1024) {
-      _showSnack('图片超过 8MB，太大了，换一张小点的。');
-      return;
-    }
-    final String text = _inputController.text.trim().isEmpty
-        ? '看看这张图，描述一下内容。'
-        : _inputController.text.trim();
+  Future<void> _sendPendingImages(String rawText) async {
+    if (_busy || _pendingImages.isEmpty) return;
+    final List<_PendingImage> images =
+        List<_PendingImage>.from(_pendingImages);
+    final String text =
+        rawText.isEmpty ? '看看这些图，描述一下内容。' : rawText;
     _inputController.clear();
-    final String lower = imageFile.path.toLowerCase();
-    final String mime = lower.endsWith('.png')
-        ? 'image/png'
-        : lower.endsWith('.gif')
-        ? 'image/gif'
-        : lower.endsWith('.webp')
-        ? 'image/webp'
-        : 'image/jpeg';
     final Conversation conversation = _conversation;
     setState(() {
       _tab = 0;
+      _pendingImages.clear();
       conversation.displayMessages.add(
-        ChatMessage(role: 'user', content: text, imagePath: imageFile.path),
+        ChatMessage(
+          role: 'user',
+          content: text,
+          imagePath: images.first.file.path,
+          imagePaths: images.map((_PendingImage p) => p.file.path).toList(),
+        ),
       );
       conversation.apiMessages.add(<String, String>{
         'role': 'user',
-        'content': '【图片】$text',
+        'content': '【图片×${images.length}】$text',
       });
       conversation.touch();
     });
@@ -3556,18 +3670,26 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         .take(conversation.apiMessages.length - 1)
         .map((Map<String, String> m) => Map<String, dynamic>.from(m))
         .toList();
-    messages.add(<String, dynamic>{
-      'role': 'user',
-      'content': <Map<String, dynamic>>[
-        <String, dynamic>{'type': 'text', 'text': text},
-        <String, dynamic>{
-          'type': 'image_url',
-          'image_url': <String, String>{
-            'url': 'data:$mime;base64,${base64Encode(bytes)}',
-          },
+    final List<Map<String, dynamic>> parts = <Map<String, dynamic>>[
+      <String, dynamic>{'type': 'text', 'text': text},
+    ];
+    for (final _PendingImage p in images) {
+      final String lower = p.file.path.toLowerCase();
+      final String mime = lower.endsWith('.png')
+          ? 'image/png'
+          : lower.endsWith('.gif')
+          ? 'image/gif'
+          : lower.endsWith('.webp')
+          ? 'image/webp'
+          : 'image/jpeg';
+      parts.add(<String, dynamic>{
+        'type': 'image_url',
+        'image_url': <String, String>{
+          'url': 'data:$mime;base64,${base64Encode(p.bytes)}',
         },
-      ],
-    });
+      });
+    }
+    messages.add(<String, dynamic>{'role': 'user', 'content': parts});
     await _requestReply(conversation, text, overrideMessages: messages);
   }
 
@@ -3721,9 +3843,45 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   Widget _buildFilesPage() {
+    final String q = _fileQuery.trim().toLowerCase();
+    final List<ServerFile> serverShown = q.isEmpty
+        ? _serverFiles
+        : _serverFiles
+            .where((ServerFile f) => f.name.toLowerCase().contains(q))
+            .toList();
+    final List<StoredFile> localShown = q.isEmpty
+        ? _files
+        : _files
+            .where((StoredFile f) => f.name.toLowerCase().contains(q))
+            .toList();
     return ListView(
-      padding: const EdgeInsets.fromLTRB(14, 2, 14, 18),
+      padding: const EdgeInsets.fromLTRB(16, 6, 16, 24),
       children: <Widget>[
+        Text('文件库',
+            style: TextStyle(
+                fontSize: 26, fontWeight: FontWeight.w800, color: kText)),
+        const SizedBox(height: 4),
+        Text('服务器成品 ${_serverFiles.length} 个 · 本地 ${_files.length} 个',
+            style: TextStyle(color: kDim, fontSize: 13.5)),
+        const SizedBox(height: 14),
+        TextField(
+          onChanged: (String v) => setState(() => _fileQuery = v),
+          decoration: InputDecoration(
+            hintText: '搜索文件',
+            prefixIcon: const Icon(Icons.search),
+            filled: true,
+            fillColor: kCard,
+            border: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(16),
+              borderSide: BorderSide(color: kLine),
+            ),
+            enabledBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(16),
+              borderSide: BorderSide(color: kLine),
+            ),
+          ),
+        ),
+        const SizedBox(height: 14),
         Row(
           children: <Widget>[
             Expanded(
@@ -3793,20 +3951,20 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               style: TextStyle(color: kErrorText, height: 1.45),
             ),
           )
-        else if (!_serverFilesLoading && _serverFiles.isEmpty)
+        else if (!_serverFilesLoading && serverShown.isEmpty)
           Padding(
             padding: EdgeInsets.symmetric(vertical: 18),
             child: Text('服务器上暂时没有文件。', style: TextStyle(color: kDim)),
           )
         else
-          ..._serverFiles.map(_buildServerFileCard),
+          ...serverShown.map(_buildServerFileCard),
         const SizedBox(height: 20),
         const Text(
           '本地文件库',
           style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
         ),
         const SizedBox(height: 10),
-        if (_files.isEmpty)
+        if (localShown.isEmpty)
           Padding(
             padding: EdgeInsets.symmetric(vertical: 18),
             child: Text(
@@ -3815,7 +3973,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             ),
           )
         else
-          ..._files.map(_buildLocalFileCard),
+          ...localShown.map(_buildLocalFileCard),
         const SizedBox(height: 8),
         Text(
           '本地共 ${_files.length} 个文件，存在应用内部目录。导入走系统文件选择器。',
@@ -4189,6 +4347,42 @@ class _MessageView extends StatefulWidget {
 
 class _MessageViewState extends State<_MessageView> {
   bool _reasoningExpanded = false;
+  int _shown = 1 << 30;
+  bool _animating = false;
+  Timer? _typeTimer;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.message.isStreaming) {
+      _animating = true;
+      _shown = 0;
+      _startTypewriter();
+    }
+  }
+
+  void _startTypewriter() {
+    _typeTimer?.cancel();
+    _typeTimer = Timer.periodic(const Duration(milliseconds: 28), (_) {
+      if (!mounted) return;
+      final int total = widget.message.content.length;
+      if (_shown >= total) {
+        if (!widget.message.isStreaming) {
+          _typeTimer?.cancel();
+          _animating = false;
+        }
+        return;
+      }
+      final int step = ((total - _shown) / 40).ceil().clamp(1, 12);
+      setState(() => _shown = math.min(total, _shown + step));
+    });
+  }
+
+  @override
+  void dispose() {
+    _typeTimer?.cancel();
+    super.dispose();
+  }
   bool _activityExpanded = false;
   bool _reasoningTouched = false;
 
@@ -4197,6 +4391,11 @@ class _MessageViewState extends State<_MessageView> {
     super.didUpdateWidget(oldWidget);
     if (widget.message.isStreaming && !_reasoningTouched) {
       _reasoningExpanded = true;
+    }
+    if (widget.message.isStreaming && !_animating) {
+      _animating = true;
+      _shown = 0;
+      _startTypewriter();
     }
   }
 
@@ -4269,15 +4468,28 @@ class _MessageViewState extends State<_MessageView> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     mainAxisSize: MainAxisSize.min,
                     children: <Widget>[
-                      if (message.imagePath.isNotEmpty &&
-                          File(message.imagePath).existsSync()) ...<Widget>[
-                        ClipRRect(
-                          borderRadius: BorderRadius.circular(12),
-                          child: Image.file(
-                            File(message.imagePath),
-                            width: 220,
-                            fit: BoxFit.cover,
-                          ),
+                      if (message.imagePaths
+                          .any((String p) => File(p).existsSync())) ...<Widget>[
+                        Wrap(
+                          spacing: 6,
+                          runSpacing: 6,
+                          children: <Widget>[
+                            for (final String p in message.imagePaths)
+                              if (File(p).existsSync())
+                                ClipRRect(
+                                  borderRadius: BorderRadius.circular(12),
+                                  child: Image.file(
+                                    File(p),
+                                    width: message.imagePaths.length == 1
+                                        ? 220
+                                        : 104,
+                                    height: message.imagePaths.length == 1
+                                        ? null
+                                        : 104,
+                                    fit: BoxFit.cover,
+                                  ),
+                                ),
+                          ],
                         ),
                         const SizedBox(height: 8),
                       ],
@@ -4427,7 +4639,11 @@ class _MessageViewState extends State<_MessageView> {
               style: TextStyle(fontSize: 16, height: 1.55, color: kDim),
             )
           else
-            ..._buildContentSegments(context, message),
+            ..._buildContentSegments(context, message,
+                contentOverride: _animating
+                    ? message.content.substring(
+                        0, math.min(_shown, message.content.length))
+                    : null),
         ],
       ),
     );
@@ -4438,9 +4654,10 @@ final RegExp kFileMarkerPattern = RegExp(r'\[\[file:([^\]\n]+)\]\]');
 
 List<Widget> _buildContentSegments(
   BuildContext context,
-  ChatMessage message,
-) {
-  String content = message.content;
+  ChatMessage message, {
+  String? contentOverride,
+}) {
+  String content = contentOverride ?? message.content;
   if (message.isStreaming) {
     final int partial = content.lastIndexOf('[[file:');
     if (partial >= 0 &&
@@ -4779,6 +4996,18 @@ class _SearchPageState extends State<_SearchPage> {
   }
 }
 
+class _ServerEntry {
+  _ServerEntry(this.name, this.host, this.port, {this.isMain = false});
+  final String name;
+  final String host;
+  final int port;
+  final bool isMain;
+  int? pingMs;
+  bool checking = true;
+  String get status =>
+      checking ? '检测中' : (pingMs == null ? '离线' : (pingMs! > 800 ? '网络异常' : '在线'));
+}
+
 class _ServerStatusPage extends StatefulWidget {
   const _ServerStatusPage();
 
@@ -4787,12 +5016,241 @@ class _ServerStatusPage extends StatefulWidget {
 }
 
 class _ServerStatusPageState extends State<_ServerStatusPage> {
-  late Future<Map<String, dynamic>> _future;
+  List<_ServerEntry> _servers = <_ServerEntry>[];
+  Map<String, dynamic>? _mainStatus;
+  bool _restarting = false;
 
   @override
   void initState() {
     super.initState();
-    _future = ApiClient.fetchServerStatus();
+    unawaited(_load());
+  }
+
+  Future<void> _load() async {
+    final Uri mainUri = Uri.parse(gFilesUrl);
+    final List<_ServerEntry> list = <_ServerEntry>[
+      _ServerEntry('Hermes 主服务器', mainUri.host,
+          mainUri.hasPort ? mainUri.port : 80,
+          isMain: true),
+    ];
+    try {
+      final SharedPreferences prefs = await SharedPreferences.getInstance();
+      final List<dynamic> raw =
+          jsonDecode(prefs.getString('server_list') ?? '[]') as List<dynamic>;
+      for (final dynamic e in raw) {
+        if (e is Map) {
+          list.add(_ServerEntry(
+            (e['name'] ?? '').toString(),
+            (e['host'] ?? '').toString(),
+            (e['port'] as num?)?.toInt() ?? 80,
+          ));
+        }
+      }
+    } catch (_) {}
+    if (!mounted) return;
+    setState(() => _servers = list);
+    unawaited(_pingAll());
+    try {
+      final Map<String, dynamic> d = await ApiClient.fetchServerStatus();
+      if (mounted) setState(() => _mainStatus = d);
+    } catch (_) {}
+  }
+
+  Future<void> _pingAll() async {
+    for (final _ServerEntry e in _servers) {
+      e.checking = true;
+    }
+    if (mounted) setState(() {});
+    await Future.wait(_servers.map((_ServerEntry e) async {
+      e.pingMs = await ApiClient.pingHost(e.host, e.port);
+      e.checking = false;
+      if (mounted) setState(() {});
+    }));
+  }
+
+  Future<void> _saveCustom() async {
+    final SharedPreferences prefs = await SharedPreferences.getInstance();
+    await prefs.setString(
+      'server_list',
+      jsonEncode(_servers
+          .where((_ServerEntry e) => !e.isMain)
+          .map((_ServerEntry e) => <String, dynamic>{
+                'name': e.name,
+                'host': e.host,
+                'port': e.port,
+              })
+          .toList()),
+    );
+  }
+
+  Future<void> _addServer() async {
+    final TextEditingController nameC = TextEditingController();
+    final TextEditingController hostC = TextEditingController();
+    final TextEditingController portC = TextEditingController(text: '80');
+    final bool? ok = await showDialog<bool>(
+      context: context,
+      builder: (BuildContext ctx) => AlertDialog(
+        title: const Text('添加服务器'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            TextField(
+                controller: nameC,
+                decoration: const InputDecoration(labelText: '名称')),
+            TextField(
+                controller: hostC,
+                decoration: const InputDecoration(labelText: 'IP 或域名')),
+            TextField(
+                controller: portC,
+                keyboardType: TextInputType.number,
+                decoration: const InputDecoration(labelText: '端口')),
+          ],
+        ),
+        actions: <Widget>[
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('取消')),
+          FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('添加')),
+        ],
+      ),
+    );
+    if (ok != true || hostC.text.trim().isEmpty || !mounted) return;
+    final _ServerEntry entry = _ServerEntry(
+      nameC.text.trim().isEmpty ? hostC.text.trim() : nameC.text.trim(),
+      hostC.text.trim(),
+      int.tryParse(portC.text.trim()) ?? 80,
+    );
+    setState(() => _servers.add(entry));
+    await _saveCustom();
+    entry.pingMs = await ApiClient.pingHost(entry.host, entry.port);
+    entry.checking = false;
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _restart() async {
+    final bool? ok = await showDialog<bool>(
+      context: context,
+      builder: (BuildContext ctx) => AlertDialog(
+        title: const Text('重启 Hermes 网关'),
+        content: const Text('重启约需几秒，期间对话会短暂断开。确定重启？'),
+        actions: <Widget>[
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('取消')),
+          FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('重启')),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    setState(() => _restarting = true);
+    try {
+      await ApiClient.restartGateway();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('已发送重启，几秒后自动刷新状态')));
+      }
+      await Future<void>.delayed(const Duration(seconds: 6));
+      await _load();
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+            content: Text(e is ApiException ? e.message : '重启失败：$e')));
+      }
+    } finally {
+      if (mounted) setState(() => _restarting = false);
+    }
+  }
+
+  Future<void> _detail(_ServerEntry e) async {
+    final String ip = await ApiClient.resolveIp(e.host);
+    final String geo = await ApiClient.ipGeo(ip);
+    if (!mounted) return;
+    await showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      builder: (BuildContext ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 4, 20, 24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Text(e.name,
+                  style: const TextStyle(
+                      fontSize: 20, fontWeight: FontWeight.w700)),
+              const SizedBox(height: 12),
+              Text('状态：${e.status}${e.pingMs != null ? ' · ${e.pingMs} ms' : ''}'),
+              Text('地址：${e.host}:${e.port}'),
+              Text('IP：$ip'),
+              Text('归属地：$geo'),
+              if (e.isMain && _mainStatus != null) ...<Widget>[
+                const SizedBox(height: 8),
+                Text('网关：${_mainStatus!['hermes'] ?? '未知'}'),
+                Text('CPU 负载：${_mainStatus!['load'] ?? '未知'}'),
+                Text(
+                    '内存：已用 ${_mainStatus!['mem_used']} / 共 ${_mainStatus!['mem_total']}'),
+                Text(
+                    '磁盘：已用 ${_mainStatus!['disk_used']} / 共 ${_mainStatus!['disk_total']}（剩 ${_mainStatus!['disk_free']}）'),
+                Text('运行时间：${_mainStatus!['uptime'] ?? '未知'}'),
+              ],
+              const SizedBox(height: 16),
+              Row(
+                children: <Widget>[
+                  FilledButton.icon(
+                    onPressed: () async {
+                      Navigator.pop(ctx);
+                      e.checking = true;
+                      setState(() {});
+                      e.pingMs = await ApiClient.pingHost(e.host, e.port);
+                      e.checking = false;
+                      if (mounted) setState(() {});
+                    },
+                    icon: const Icon(Icons.network_ping, size: 18),
+                    label: const Text('Ping'),
+                  ),
+                  if (e.isMain) ...<Widget>[
+                    const SizedBox(width: 10),
+                    OutlinedButton.icon(
+                      onPressed: _restarting
+                          ? null
+                          : () {
+                              Navigator.pop(ctx);
+                              unawaited(_restart());
+                            },
+                      icon: const Icon(Icons.restart_alt, size: 18),
+                      label: const Text('重启网关'),
+                    ),
+                  ],
+                  if (!e.isMain) ...<Widget>[
+                    const SizedBox(width: 10),
+                    OutlinedButton.icon(
+                      onPressed: () async {
+                        Navigator.pop(ctx);
+                        setState(() => _servers.remove(e));
+                        await _saveCustom();
+                      },
+                      icon: const Icon(Icons.delete_outline, size: 18),
+                      label: const Text('删除'),
+                    ),
+                  ],
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Color _dotColor(_ServerEntry e) {
+    if (e.checking) return Colors.grey;
+    if (e.pingMs == null) return kErrorText;
+    if (e.pingMs! > 800) return Colors.orange;
+    return Colors.green;
   }
 
   @override
@@ -4804,70 +5262,149 @@ class _ServerStatusPageState extends State<_ServerStatusPage> {
         surfaceTintColor: Colors.transparent,
         actions: <Widget>[
           IconButton(
-            onPressed: () =>
-                setState(() => _future = ApiClient.fetchServerStatus()),
+            onPressed: () => unawaited(_pingAll()),
+            icon: const Icon(Icons.network_ping),
+            tooltip: '全部 Ping',
+          ),
+          IconButton(
+            onPressed: () => unawaited(_load()),
             icon: const Icon(Icons.refresh),
             tooltip: '刷新',
           ),
         ],
       ),
+      floatingActionButton: FloatingActionButton.extended(
+        onPressed: _addServer,
+        icon: const Icon(Icons.add),
+        label: const Text('添加服务器'),
+      ),
       body: SafeArea(
-        child: FutureBuilder<Map<String, dynamic>>(
-          future: _future,
-          builder:
-              (
-                BuildContext context,
-                AsyncSnapshot<Map<String, dynamic>> snapshot,
-              ) {
-                if (snapshot.connectionState == ConnectionState.waiting) {
-                  return const Center(child: CircularProgressIndicator());
-                }
-                if (snapshot.hasError) {
-                  final Object error = snapshot.error!;
-                  return Center(
-                    child: Padding(
-                      padding: const EdgeInsets.all(24),
-                      child: Text(
-                        error is ApiException ? error.message : '拉不到服务器状态：$error',
-                        style: TextStyle(color: kErrorText, height: 1.5),
-                      ),
-                    ),
-                  );
-                }
-                final Map<String, dynamic> d =
-                    snapshot.data ?? <String, dynamic>{};
-                String v(String key) => (d[key] ?? '未知').toString();
-                final List<(String, String)> rows = <(String, String)>[
-                  ('Hermes 网关', v('hermes')),
-                  ('CPU 负载', v('load')),
-                  ('内存', '已用 ${v('mem_used')} / 共 ${v('mem_total')}'),
-                  (
-                    '磁盘',
-                    '已用 ${v('disk_used')} / 共 ${v('disk_total')}（剩 ${v('disk_free')}）',
-                  ),
-                  ('运行时间', v('uptime')),
-                ];
-                return ListView(
-                  padding: const EdgeInsets.all(16),
-                  children: rows
-                      .map(
-                        ((String, String) row) => Card(
-                          elevation: 0,
-                          color: kCard,
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(16),
-                            side: BorderSide(color: kLine),
+        child: ListView(
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 90),
+          children: <Widget>[
+            GridView.count(
+              crossAxisCount: 3,
+              shrinkWrap: true,
+              physics: const NeverScrollableScrollPhysics(),
+              mainAxisSpacing: 12,
+              crossAxisSpacing: 12,
+              childAspectRatio: 0.85,
+              children: _servers
+                  .map((_ServerEntry e) => InkWell(
+                        onTap: () => unawaited(_detail(e)),
+                        borderRadius: BorderRadius.circular(18),
+                        child: Container(
+                          decoration: BoxDecoration(
+                            color: kCard,
+                            borderRadius: BorderRadius.circular(18),
+                            border: Border.all(color: kLine),
                           ),
-                          margin: const EdgeInsets.only(bottom: 10),
-                          child: ListTile(
-                            title: Text(row.$1),
-                            subtitle: Text(row.$2),
+                          child: Column(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: <Widget>[
+                              Stack(
+                                children: <Widget>[
+                                  Container(
+                                    width: 54,
+                                    height: 54,
+                                    decoration: BoxDecoration(
+                                      color: kReasonBg,
+                                      borderRadius: BorderRadius.circular(16),
+                                    ),
+                                    child: Icon(Icons.dns_outlined,
+                                        size: 28, color: kText),
+                                  ),
+                                  Positioned(
+                                    right: 2,
+                                    top: 2,
+                                    child: Container(
+                                      width: 12,
+                                      height: 12,
+                                      decoration: BoxDecoration(
+                                        color: _dotColor(e),
+                                        shape: BoxShape.circle,
+                                        border: Border.all(
+                                            color: kCard, width: 2),
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 8),
+                              Padding(
+                                padding:
+                                    const EdgeInsets.symmetric(horizontal: 6),
+                                child: Text(e.name,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                        fontSize: 13,
+                                        fontWeight: FontWeight.w600)),
+                              ),
+                              Text(
+                                e.checking
+                                    ? '检测中…'
+                                    : '${e.status}${e.pingMs != null ? ' ${e.pingMs}ms' : ''}',
+                                style:
+                                    TextStyle(color: kDim, fontSize: 12),
+                              ),
+                            ],
                           ),
                         ),
-                      )
-                      .toList(),
-                );
-              },
+                      ))
+                  .toList(),
+            ),
+            const SizedBox(height: 18),
+            Row(
+              children: <Widget>[
+                Expanded(
+                  child: FilledButton.icon(
+                    onPressed: () => unawaited(_pingAll()),
+                    icon: const Icon(Icons.network_ping, size: 18),
+                    label: const Text('Ping 全部'),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: OutlinedButton.icon(
+                    onPressed: _restarting ? null : () => unawaited(_restart()),
+                    icon: _restarting
+                        ? const SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(strokeWidth: 2))
+                        : const Icon(Icons.restart_alt, size: 18),
+                    label: Text(_restarting ? '重启中…' : '重启网关'),
+                  ),
+                ),
+              ],
+            ),
+            if (_mainStatus != null) ...<Widget>[
+              const SizedBox(height: 18),
+              const Text('主服务器详情',
+                  style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700)),
+              const SizedBox(height: 8),
+              for (final (String, String) row in <(String, String)>[
+                ('Hermes 网关', '${_mainStatus!['hermes'] ?? '未知'}'),
+                ('CPU 负载', '${_mainStatus!['load'] ?? '未知'}'),
+                ('内存',
+                    '已用 ${_mainStatus!['mem_used']} / 共 ${_mainStatus!['mem_total']}'),
+                ('磁盘',
+                    '已用 ${_mainStatus!['disk_used']} / 共 ${_mainStatus!['disk_total']}（剩 ${_mainStatus!['disk_free']}）'),
+                ('运行时间', '${_mainStatus!['uptime'] ?? '未知'}'),
+              ])
+                Card(
+                  elevation: 0,
+                  color: kCard,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(16),
+                    side: BorderSide(color: kLine),
+                  ),
+                  margin: const EdgeInsets.only(bottom: 10),
+                  child: ListTile(title: Text(row.$1), subtitle: Text(row.$2)),
+                ),
+            ],
+          ],
         ),
       ),
     );
