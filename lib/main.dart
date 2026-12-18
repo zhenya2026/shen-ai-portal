@@ -1611,7 +1611,36 @@ class ApiClient {
         : <String, dynamic>{};
   }
 
-  // Real TCP connect timing = ping in ms; null = unreachable.
+  // Real HTTP round-trip timing. Bare TCP connect can be answered
+  // instantly by a VPN/TUN local stack (fake 0ms), so measure an
+  // actual HTTP request to the server root; any status = online.
+  static Future<int?> pingUrl(String root) async {
+    final Stopwatch sw = Stopwatch()..start();
+    final HttpClient client = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 5);
+    try {
+      final HttpClientRequest req = await client
+          .getUrl(Uri.parse(root.endsWith('/') ? root : '$root/'))
+          .timeout(const Duration(seconds: 6));
+      final HttpClientResponse resp =
+          await req.close().timeout(const Duration(seconds: 6));
+      await resp.drain<void>().timeout(const Duration(seconds: 6));
+      sw.stop();
+      return sw.elapsedMilliseconds < 1 ? 1 : sw.elapsedMilliseconds;
+    } catch (_) {
+      // Non-HTTP service on that port: fall back to TCP timing.
+      try {
+        final Uri u = Uri.parse(root);
+        return await pingHost(
+            u.host, u.hasPort ? u.port : (u.scheme == 'https' ? 443 : 80));
+      } catch (_) {
+        return null;
+      }
+    } finally {
+      client.close(force: true);
+    }
+  }
+
   static Future<int?> pingHost(String host, int port) async {
     final Stopwatch sw = Stopwatch()..start();
     try {
@@ -1640,7 +1669,7 @@ class ApiClient {
       final HttpClient client = HttpClient()
         ..connectionTimeout = const Duration(seconds: 6);
       final HttpClientRequest req = await client
-          .getUrl(Uri.parse('https://ipwho.is/$ip'))
+          .getUrl(Uri.parse('https://ipwho.is/$ip?lang=zh-CN'))
           .timeout(const Duration(seconds: 8));
       final HttpClientResponse resp =
           await req.close().timeout(const Duration(seconds: 8));
@@ -1828,7 +1857,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   int _tab = 0;
   bool _portalWeb = false; // 入口网页全屏模式：隐藏顶栏
   String _status = '';
-  String _balanceText = '余额 …';
   List<Conversation> _conversations = <Conversation>[];
   String _currentConversationId = '';
   // In-flight requests keyed by conversation id: each conversation has
@@ -1993,27 +2021,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   Future<void> _refreshBalance() async {
     final String key = _balanceKey;
-    if (key.isEmpty) {
-      if (mounted) {
-        setState(() => _balanceText = '余额 未设置');
-      }
-      return;
-    }
+    if (key.isEmpty) return;
     _lastBalanceAt = DateTime.now();
-    if (mounted) setState(() => _balanceText = '余额 查询中…');
     try {
-      final String balance = await ApiClient.fetchBalance(key);
       final double? value = await ApiClient.fetchBalanceValue(key);
-      if (mounted) {
-        setState(() {
-          _balanceText = '余额 $balance（点我刷新）';
-          _balanceValue = value;
-        });
-      }
+      if (mounted) setState(() => _balanceValue = value);
       if (value != null && value < 5) unawaited(_warnLowBalance(value));
-    } catch (_) {
-      if (mounted) setState(() => _balanceText = '余额查询失败（点我重试）');
-    }
+    } catch (_) {}
   }
 
   Future<void> _loadLocalPrefs() async {
@@ -2663,6 +2677,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     DateTime? resumeStartedAt,
   }) async {
     if (_requests.containsKey(conversation.id)) return;
+    // Single source of truth: chat always uses the same saved
+    // base_url the server page shows as current.
+    if (resumeJobId == null) _settings = await AppSettings.load();
     final ChatCancellation cancellation = ChatCancellation();
     final String jobId =
         resumeJobId ??
@@ -3595,10 +3612,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     }
   }
 
-  void _openStatus() {
-    Navigator.of(context).push(
-      MaterialPageRoute<void>(builder: (_) => const _ServerStatusPage()),
+  Future<void> _openStatus() async {
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+          builder: (_) =>
+              _ServerStatusPage(activeBaseUrl: _settings.baseUrl)),
     );
+    _settings = await AppSettings.load();
+    if (mounted) setState(() {});
   }
 
   Future<void> _showAttachMenu() async {
@@ -5062,7 +5083,8 @@ class _ServerEntry {
 }
 
 class _ServerStatusPage extends StatefulWidget {
-  const _ServerStatusPage();
+  const _ServerStatusPage({required this.activeBaseUrl});
+  final String activeBaseUrl;
 
   @override
   State<_ServerStatusPage> createState() => _ServerStatusPageState();
@@ -5071,6 +5093,7 @@ class _ServerStatusPage extends StatefulWidget {
 class _ServerStatusPageState extends State<_ServerStatusPage> {
   List<_ServerEntry> _servers = <_ServerEntry>[];
   bool _restarting = false;
+  String _activeBase = '';
 
   @override
   void initState() {
@@ -5080,8 +5103,14 @@ class _ServerStatusPageState extends State<_ServerStatusPage> {
 
   Future<void> _load() async {
     final SharedPreferences prefs = await SharedPreferences.getInstance();
-    String activeBase = prefs.getString('base_url') ?? '';
+    // Same address the chat page actually talks to.
+    String activeBase =
+        _activeBase.isNotEmpty ? _activeBase : widget.activeBaseUrl;
+    if (activeBase.isEmpty) {
+      activeBase = prefs.getString('base_url') ?? '';
+    }
     if (activeBase.isEmpty) activeBase = kDefaultUrl;
+    _activeBase = activeBase;
     Map<String, dynamic> secrets = <String, dynamic>{};
     try {
       final dynamic d = jsonDecode(prefs.getString('server_secrets') ?? '{}');
@@ -5104,9 +5133,15 @@ class _ServerStatusPageState extends State<_ServerStatusPage> {
         isActive: active,
       ));
     }
-    // 当前服务器永远第一台
+    // 内置主服务器永远在列表里；当前服务器按其真实名字显示，
+    // 不把别的服务器冒充主服务器。
+    if (kDefaultUrl.isNotEmpty) {
+      final Uri du = Uri.parse(kDefaultUrl);
+      addEntry('Hermes 主服务器', kDefaultUrl, du.host,
+          du.hasPort ? du.port : (du.scheme == 'https' ? 443 : 80));
+    }
     final Uri au = Uri.parse(activeBase);
-    addEntry('Hermes 主服务器', activeBase, au.host,
+    addEntry('当前服务器', activeBase, au.host,
         au.hasPort ? au.port : (au.scheme == 'https' ? 443 : 80));
     try {
       final List<dynamic> raw =
@@ -5131,7 +5166,7 @@ class _ServerStatusPageState extends State<_ServerStatusPage> {
     }
     if (mounted) setState(() {});
     await Future.wait(_servers.map((_ServerEntry e) async {
-      e.pingMs = await ApiClient.pingHost(e.host, e.port);
+      e.pingMs = await ApiClient.pingUrl(e.root);
       e.checking = false;
       if (mounted) setState(() {});
     }));
@@ -5228,7 +5263,7 @@ class _ServerStatusPageState extends State<_ServerStatusPage> {
     );
     setState(() => _servers.add(entry));
     await _saveAll();
-    entry.pingMs = await ApiClient.pingHost(entry.host, entry.port);
+    entry.pingMs = await ApiClient.pingUrl(entry.root);
     entry.checking = false;
     if (mounted) setState(() {});
   }
@@ -5270,6 +5305,7 @@ class _ServerStatusPageState extends State<_ServerStatusPage> {
   Future<void> _setActive(_ServerEntry e) async {
     final SharedPreferences prefs = await SharedPreferences.getInstance();
     await prefs.setString('base_url', e.root);
+    _activeBase = e.root;
     if (e.gatewayKey.isNotEmpty) {
       await prefs.setString('api_key', e.gatewayKey);
     }
@@ -5289,116 +5325,141 @@ class _ServerStatusPageState extends State<_ServerStatusPage> {
   }
 
   Future<void> _detail(_ServerEntry e) async {
-    final String ip = await ApiClient.resolveIp(e.host);
-    final String geo = await ApiClient.ipGeo(ip);
+    // Open the sheet immediately; IP/geo/status fill in async so
+    // tapping a server never feels stuck.
+    String ip = e.host;
+    String geo = '查询中…';
     Map<String, dynamic>? st;
-    if (e.auth.isNotEmpty) {
-      try {
-        st = await ApiClient.fetchServerStatus(root: e.root, auth: e.auth);
-      } catch (_) {}
-    }
-    if (!mounted) return;
+    bool kicked = false;
     await showModalBottomSheet<void>(
       context: context,
       showDragHandle: true,
       isScrollControlled: true,
-      builder: (BuildContext ctx) => SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(20, 4, 20, 24),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: <Widget>[
-              Text('${e.name}${e.isActive ? '（当前）' : ''}',
-                  style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w700)),
-              const SizedBox(height: 12),
-              Text('状态：${e.status}${e.pingMs != null ? ' · ${e.pingMs} ms' : ''}'),
-              Text('地址：${e.root}'),
-              Text('IP：$ip'),
-              Text('归属地：$geo'),
-              if (st != null) ...<Widget>[
-                const SizedBox(height: 8),
-                Text('网关：${st['hermes'] ?? '未知'}'),
-                Text('CPU 负载：${st['load'] ?? '未知'}'),
-                Text('内存：已用 ${st['mem_used']} / 共 ${st['mem_total']}'),
-                Text('磁盘：已用 ${st['disk_used']} / 共 ${st['disk_total']}（剩 ${st['disk_free']}）'),
-                Text('运行时间：${st['uptime'] ?? '未知'}'),
-              ],
-              const SizedBox(height: 16),
-              Wrap(
-                spacing: 10,
-                runSpacing: 10,
+      builder: (BuildContext ctx) => StatefulBuilder(
+        builder: (BuildContext ctx, StateSetter setSheet) {
+          if (!kicked) {
+            kicked = true;
+            unawaited(() async {
+              final String rip = await ApiClient.resolveIp(e.host);
+              if (ctx.mounted) setSheet(() => ip = rip);
+              final String g = await ApiClient.ipGeo(rip);
+              if (ctx.mounted) setSheet(() => geo = g);
+              if (e.auth.isNotEmpty) {
+                try {
+                  final Map<String, dynamic> s =
+                      await ApiClient.fetchServerStatus(
+                          root: e.root, auth: e.auth);
+                  if (ctx.mounted) setSheet(() => st = s);
+                } catch (_) {}
+              }
+            }());
+          }
+          return SafeArea(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(20, 4, 20, 24),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: <Widget>[
-                  FilledButton.icon(
-                    onPressed: () async {
-                      Navigator.pop(ctx);
-                      e.checking = true;
-                      setState(() {});
-                      e.pingMs = await ApiClient.pingHost(e.host, e.port);
-                      e.checking = false;
-                      if (mounted) {
-                        setState(() {});
-                        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-                            content: Text(e.pingMs == null
-                                ? '${e.name} 连接不上'
-                                : '${e.name} 连接 ${e.pingMs} ms')));
-                      }
-                    },
-                    icon: const Icon(Icons.network_ping, size: 18),
-                    label: const Text('连接测试'),
+                  Text('${e.name}${e.isActive ? '（当前）' : ''}',
+                      style: const TextStyle(
+                          fontSize: 20, fontWeight: FontWeight.w700)),
+                  const SizedBox(height: 12),
+                  Text('状态：${e.status}${e.pingMs != null ? ' · ${e.pingMs} ms' : ''}'),
+                  Text('地址：${e.root}'),
+                  Text('IP：$ip'),
+                  Text('归属地：$geo'),
+                  if (st != null) ...<Widget>[
+                    const SizedBox(height: 8),
+                    Text('网关：${st!['hermes'] ?? '未知'}'),
+                    Text('CPU 负载：${st!['load'] ?? '未知'}'),
+                    Text('内存：已用 ${st!['mem_used']} / 共 ${st!['mem_total']}'),
+                    Text('磁盘：已用 ${st!['disk_used']} / 共 ${st!['disk_total']}（剩 ${st!['disk_free']}）'),
+                    Text('运行时间：${st!['uptime'] ?? '未知'}'),
+                  ],
+                  const SizedBox(height: 16),
+                  Wrap(
+                    spacing: 10,
+                    runSpacing: 10,
+                    children: <Widget>[
+                      FilledButton.icon(
+                        onPressed: () async {
+                          Navigator.pop(ctx);
+                          e.checking = true;
+                          setState(() {});
+                          e.pingMs = await ApiClient.pingUrl(e.root);
+                          e.checking = false;
+                          if (mounted) {
+                            setState(() {});
+                            ScaffoldMessenger.of(context)
+                                .showSnackBar(SnackBar(
+                                    content: Text(e.pingMs == null
+                                        ? '${e.name} 连接不上'
+                                        : '${e.name} 连接 ${e.pingMs} ms')));
+                          }
+                        },
+                        icon: const Icon(Icons.network_ping, size: 18),
+                        label: const Text('连接测试'),
+                      ),
+                      if (e.auth.isNotEmpty)
+                        OutlinedButton.icon(
+                          onPressed: () {
+                            Navigator.pop(ctx);
+                            Navigator.of(context)
+                                .push(MaterialPageRoute<void>(
+                              builder: (_) => _ModelConfigPage(
+                                  serverName: e.name,
+                                  root: e.root,
+                                  auth: e.auth),
+                            ));
+                          },
+                          icon:
+                              const Icon(Icons.smart_toy_outlined, size: 18),
+                          label: const Text('模型配置'),
+                        ),
+                      if (e.auth.isNotEmpty)
+                        OutlinedButton.icon(
+                          onPressed: _restarting
+                              ? null
+                              : () {
+                                  Navigator.pop(ctx);
+                                  unawaited(_restart(e));
+                                },
+                          icon: const Icon(Icons.restart_alt, size: 18),
+                          label: const Text('重启网关'),
+                        ),
+                      if (!e.isActive)
+                        OutlinedButton.icon(
+                          onPressed: () {
+                            Navigator.pop(ctx);
+                            unawaited(_setActive(e));
+                          },
+                          icon: const Icon(Icons.check_circle_outline,
+                              size: 18),
+                          label: const Text('设为当前'),
+                        ),
+                      if (!e.isActive)
+                        OutlinedButton.icon(
+                          onPressed: () async {
+                            Navigator.pop(ctx);
+                            setState(() => _servers.remove(e));
+                            await _saveAll();
+                          },
+                          icon: const Icon(Icons.delete_outline, size: 18),
+                          label: const Text('删除'),
+                        ),
+                    ],
                   ),
-                  if (e.auth.isNotEmpty)
-                    OutlinedButton.icon(
-                      onPressed: () {
-                        Navigator.pop(ctx);
-                        Navigator.of(context).push(MaterialPageRoute<void>(
-                          builder: (_) => _ModelConfigPage(
-                              serverName: e.name, root: e.root, auth: e.auth),
-                        ));
-                      },
-                      icon: const Icon(Icons.smart_toy_outlined, size: 18),
-                      label: const Text('模型配置'),
-                    ),
-                  if (e.auth.isNotEmpty)
-                    OutlinedButton.icon(
-                      onPressed: _restarting
-                          ? null
-                          : () {
-                              Navigator.pop(ctx);
-                              unawaited(_restart(e));
-                            },
-                      icon: const Icon(Icons.restart_alt, size: 18),
-                      label: const Text('重启网关'),
-                    ),
-                  if (!e.isActive)
-                    OutlinedButton.icon(
-                      onPressed: () {
-                        Navigator.pop(ctx);
-                        unawaited(_setActive(e));
-                      },
-                      icon: const Icon(Icons.check_circle_outline, size: 18),
-                      label: const Text('设为当前'),
-                    ),
-                  if (!e.isActive)
-                    OutlinedButton.icon(
-                      onPressed: () async {
-                        Navigator.pop(ctx);
-                        setState(() => _servers.remove(e));
-                        await _saveAll();
-                      },
-                      icon: const Icon(Icons.delete_outline, size: 18),
-                      label: const Text('删除'),
-                    ),
+                  if (e.auth.isEmpty) ...<Widget>[
+                    const SizedBox(height: 10),
+                    Text('这台没填文件库账号密码，只能看状态；删掉重加并填上后可做模型配置和重启。',
+                        style: TextStyle(color: kDim, fontSize: 12.5)),
+                  ],
                 ],
               ),
-              if (e.auth.isEmpty) ...<Widget>[
-                const SizedBox(height: 10),
-                Text('这台没填文件库账号密码，只能看状态；删掉重加并填上后可做模型配置和重启。',
-                    style: TextStyle(color: kDim, fontSize: 12.5)),
-              ],
-            ],
-          ),
-        ),
+            ),
+          );
+        },
       ),
     );
   }
