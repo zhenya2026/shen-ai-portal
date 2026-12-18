@@ -1580,6 +1580,29 @@ class ApiClient {
     await _basicJson('POST', '/restart', <String, dynamic>{});
   }
 
+  static Future<Map<String, dynamic>> fetchModelConfig() async {
+    final dynamic d = await _basicJson('GET', '/model-config');
+    return d is Map
+        ? Map<String, dynamic>.from(d)
+        : <String, dynamic>{};
+  }
+
+  static Future<Map<String, dynamic>> saveModelConfig(
+      Map<String, dynamic> body) async {
+    final dynamic d = await _basicJson('POST', '/model-config', body);
+    return d is Map
+        ? Map<String, dynamic>.from(d)
+        : <String, dynamic>{};
+  }
+
+  static Future<Map<String, dynamic>> testModelConfig(
+      Map<String, dynamic> body) async {
+    final dynamic d = await _basicJson('POST', '/model-test', body);
+    return d is Map
+        ? Map<String, dynamic>.from(d)
+        : <String, dynamic>{};
+  }
+
   // Real TCP connect timing = ping in ms; null = unreachable.
   static Future<int?> pingHost(String host, int port) async {
     final Stopwatch sw = Stopwatch()..start();
@@ -3278,9 +3301,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             onPressed: () async {
               await Navigator.of(context).push(
                 MaterialPageRoute<void>(
-                  builder: (_) => SettingsPage(
+                  builder: (BuildContext ctx) => SettingsPage(
                     dark: widget.dark,
                     onToggleDark: widget.onToggleDark,
+                    onOpenModelConfig: () => Navigator.of(ctx).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => const _ModelConfigPage(),
+                      ),
+                    ),
                   ),
                 ),
               );
@@ -5296,6 +5324,15 @@ class _ServerStatusPageState extends State<_ServerStatusPage> {
         surfaceTintColor: Colors.transparent,
         actions: <Widget>[
           IconButton(
+            onPressed: () => Navigator.of(context).push(
+              MaterialPageRoute<void>(
+                builder: (_) => const _ModelConfigPage(),
+              ),
+            ),
+            icon: const Icon(Icons.smart_toy_outlined),
+            tooltip: '模型配置',
+          ),
+          IconButton(
             onPressed: () => unawaited(_pingAll()),
             icon: const Icon(Icons.network_ping),
             tooltip: '全部 Ping',
@@ -5713,6 +5750,259 @@ class _TasksPageState extends State<_TasksPage> {
                   );
                 },
               ),
+            ),
+    );
+  }
+}
+
+
+/// 服务器 Hermes 模型配置：provider/model/base_url/API Key，
+/// 保存后同步到服务器并重启网关。Key 不回显，留空=不改。
+class _ModelPreset {
+  const _ModelPreset(this.label, this.provider, this.baseUrl, this.model,
+      this.note);
+  final String label;
+  final String provider;
+  final String baseUrl;
+  final String model;
+  final String note;
+}
+
+const List<_ModelPreset> _kModelPresets = <_ModelPreset>[
+  _ModelPreset('DeepSeek', 'deepseek', 'https://api.deepseek.com/v1',
+      'deepseek-flash', '当前在用，便宜'),
+  _ModelPreset('OpenRouter（有免费模型）', 'openrouter',
+      'https://openrouter.ai/api/v1', '', '模型名填带 :free 的免费模型'),
+  _ModelPreset('Groq（免费额度）', 'custom',
+      'https://api.groq.com/openai/v1', 'llama-3.3-70b-versatile',
+      '免费额度，速度快'),
+  _ModelPreset('智谱 GLM', 'zai', 'https://api.z.ai/api/paas/v4', 'glm-5',
+      '国内 Key 把地址改成 https://open.bigmodel.cn/api/paas/v4'),
+  _ModelPreset('通义千问', 'alibaba-cn',
+      'https://dashscope.aliyuncs.com/compatible-mode/v1', 'qwen-plus',
+      '阿里云百炼'),
+  _ModelPreset('Kimi', 'kimi-coding-cn', 'https://api.moonshot.cn/v1',
+      'moonshot-v1-8k', '月之暗面'),
+  _ModelPreset('自定义', 'custom', '', '', '任意 OpenAI 兼容接口'),
+];
+
+class _ModelConfigPage extends StatefulWidget {
+  const _ModelConfigPage();
+
+  @override
+  State<_ModelConfigPage> createState() => _ModelConfigPageState();
+}
+
+class _ModelConfigPageState extends State<_ModelConfigPage> {
+  final TextEditingController _model = TextEditingController();
+  final TextEditingController _baseUrl = TextEditingController();
+  final TextEditingController _apiKey = TextEditingController();
+  String _provider = 'deepseek';
+  String _current = '读取服务器当前配置…';
+  String _status = '';
+  bool _busy = false;
+  bool _loaded = false;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_load());
+  }
+
+  @override
+  void dispose() {
+    _model.dispose();
+    _baseUrl.dispose();
+    _apiKey.dispose();
+    super.dispose();
+  }
+
+  Future<void> _load() async {
+    try {
+      final Map<String, dynamic> d = await ApiClient.fetchModelConfig();
+      if (!mounted) return;
+      setState(() {
+        _provider = (d['provider'] ?? 'deepseek').toString();
+        _model.text = (d['model'] ?? '').toString();
+        _baseUrl.text = (d['base_url'] ?? '').toString();
+        _current =
+            '当前：$_provider / ${_model.text}，API Key ${d['has_key'] == true ? '已设置' : '未设置'}';
+        _loaded = true;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _current = '读不到服务器配置（服务器需支持 /model-config）：$e';
+        _loaded = true;
+      });
+    }
+  }
+
+  Map<String, dynamic> get _payload => <String, dynamic>{
+        'provider': _provider,
+        'model': _model.text.trim(),
+        'base_url': _baseUrl.text.trim(),
+        if (_apiKey.text.trim().isNotEmpty) 'api_key': _apiKey.text.trim(),
+      };
+
+  bool get _valid =>
+      _model.text.trim().isNotEmpty && _baseUrl.text.trim().isNotEmpty;
+
+  Future<void> _test() async {
+    if (!_valid) {
+      setState(() => _status = '先填模型名和接口地址');
+      return;
+    }
+    setState(() {
+      _busy = true;
+      _status = '服务器测试连接中…';
+    });
+    try {
+      final Map<String, dynamic> d =
+          await ApiClient.testModelConfig(_payload);
+      if (!mounted) return;
+      setState(() {
+        _status = d['ok'] == true
+            ? '连接成功：${d['latency_ms']}ms，共 ${d['model_count']} 个模型'
+                '${d['model_found'] == true ? '，含所填模型' : '，未找到所填模型（检查模型名）'}'
+            : '连接失败：${d['error'] ?? '未知'}'
+                '${d['error'] == 'no api key' ? '（先填 API Key）' : ''}';
+      });
+    } catch (e) {
+      if (mounted) setState(() => _status = '测试失败：$e');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _save() async {
+    if (!_valid) {
+      setState(() => _status = '先填模型名和接口地址');
+      return;
+    }
+    final bool? ok = await showDialog<bool>(
+      context: context,
+      builder: (BuildContext ctx) => AlertDialog(
+        title: const Text('保存并重启网关？'),
+        content: Text('切换到 $_provider / ${_model.text.trim()}。'
+            '保存后服务器网关会重启，正在跑的任务会中断，约半分钟恢复。'),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('保存'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    setState(() {
+      _busy = true;
+      _status = '保存中…';
+    });
+    try {
+      final Map<String, dynamic> d =
+          await ApiClient.saveModelConfig(_payload);
+      if (!mounted) return;
+      _apiKey.clear();
+      setState(() {
+        _current =
+            '当前：${d['provider']} / ${d['model']}，API Key ${d['has_key'] == true ? '已设置' : '未设置'}';
+        _status = '已保存，网关重启中，约半分钟后生效';
+      });
+    } catch (e) {
+      if (mounted) setState(() => _status = '保存失败：$e');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Widget _field(TextEditingController c, String label,
+      {String? hint, bool obscure = false}) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: TextField(
+        controller: c,
+        obscureText: obscure,
+        autocorrect: false,
+        enableSuggestions: false,
+        decoration: InputDecoration(
+          labelText: label,
+          hintText: hint,
+          border: const OutlineInputBorder(),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('模型配置'),
+        backgroundColor: kBg,
+        surfaceTintColor: Colors.transparent,
+      ),
+      body: !_loaded
+          ? const Center(child: CircularProgressIndicator())
+          : ListView(
+              padding: const EdgeInsets.all(16),
+              children: <Widget>[
+                Text(_current,
+                    style: const TextStyle(fontWeight: FontWeight.bold)),
+                const SizedBox(height: 4),
+                const Text('改的是服务器上 Hermes 的模型，保存后重启网关生效。'
+                    '免费额度服务商填它给的 API Key 即可。'),
+                const SizedBox(height: 16),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: _kModelPresets.map((_ModelPreset p) {
+                    final bool selected = _provider == p.provider &&
+                        _baseUrl.text.trim() == p.baseUrl;
+                    return ChoiceChip(
+                      label: Text(p.label),
+                      selected: selected,
+                      onSelected: (_) => setState(() {
+                        _provider = p.provider;
+                        if (p.baseUrl.isNotEmpty) _baseUrl.text = p.baseUrl;
+                        if (p.model.isNotEmpty) _model.text = p.model;
+                        _status = p.note;
+                      }),
+                    );
+                  }).toList(),
+                ),
+                const SizedBox(height: 16),
+                _field(_model, '模型名', hint: '如 deepseek-flash'),
+                _field(_baseUrl, '接口地址 base_url',
+                    hint: '如 https://api.deepseek.com/v1'),
+                _field(_apiKey, 'API Key（留空=不改）', obscure: true),
+                if (_status.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 12),
+                    child: Text(_status),
+                  ),
+                Row(
+                  children: <Widget>[
+                    Expanded(
+                      child: OutlinedButton(
+                        onPressed: _busy ? null : () => unawaited(_test()),
+                        child: const Text('测试连接'),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: FilledButton(
+                        onPressed: _busy ? null : () => unawaited(_save()),
+                        child: const Text('保存并重启网关'),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
             ),
     );
   }

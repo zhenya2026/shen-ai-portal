@@ -14,9 +14,11 @@ class SettingsPage extends StatefulWidget {
     super.key,
     required this.dark,
     required this.onToggleDark,
+    this.onOpenModelConfig,
   });
   final bool dark;
   final Future<void> Function() onToggleDark;
+  final VoidCallback? onOpenModelConfig;
 
   @override
   State<SettingsPage> createState() => _SettingsPageState();
@@ -178,6 +180,14 @@ class _SettingsPageState extends State<SettingsPage> {
                     ),
                   ),
                 ),
+                if (widget.onOpenModelConfig != null)
+                  ListTile(
+                    leading: const Icon(Icons.smart_toy_outlined),
+                    title: const Text('服务器模型配置'),
+                    subtitle:
+                        const Text('换 Hermes 的模型/API Key，保存后重启网关'),
+                    onTap: widget.onOpenModelConfig,
+                  ),
                 ListTile(
                   leading: const Icon(Icons.rocket_launch_outlined),
                   title: const Text('一键部署说明'),
