@@ -112,17 +112,28 @@ object GeckoPortal {
                         sessions.forEach { (id, session) ->
                             try {
                                 if (session.isOpen) {
-                                    session.setActive(id == tid)
+                                    // 保持 active：后台标签的 JS/网络/标题
+                                    // 变化要继续跑，网页新消息才能转系统
+                                    // 通知；只取消焦点并暂停媒体降耗。
+                                    session.setActive(true)
                                     session.setFocused(id == tid)
+                                    if (id != tid) pauseMedia(session)
                                 }
                             } catch (_: Exception) {}
                         }
                         result.success(true)
                     }
                     "suspendAll" -> {
-                        // 切出探索页/退后台：全部标签暂停，不烧电不发热。
+                        // 切出探索页/退后台：取消焦点+暂停媒体，但保持
+                        // active 让标题变化/通知拦截继续工作（系统通知
+                        // 需求优先于彻底暂停；媒体暂停是主要降耗手段）。
                         sessions.values.forEach { s ->
-                            try { if (s.isOpen) { s.setActive(false); s.setFocused(false) } } catch (_: Exception) {}
+                            try {
+                                if (s.isOpen) {
+                                    s.setActive(true); s.setFocused(false)
+                                    pauseMedia(s)
+                                }
+                            } catch (_: Exception) {}
                         }
                         result.success(true)
                     }
@@ -249,6 +260,42 @@ object GeckoPortal {
         try {
             if (session.isOpen) session.loadUri("javascript:" + Uri.encode(script))
         } catch (_: Exception) {}
+    }
+
+    /**
+     * 网页 Notification API 拦截：站点调 new Notification(...) 时，
+     * 把通知标题写进 document.title 并加 🔔 前缀，标题变化事件回
+     * Dart 后转成手机系统通知。requestPermission 直接报 granted，
+     * 让站点愿意走通知路径。原 Notification 保留引用不破坏页面。
+     */
+    private fun injectNotifyHook(session: GeckoSession) {
+        runScript(
+            session,
+            "(function(){try{" +
+                "if(window.__hermesNotifyHook)return;" +
+                "window.__hermesNotifyHook=true;" +
+                "var Orig=window.Notification;" +
+                "function Hook(title,opts){" +
+                "try{var b=(opts&&opts.body)?(' '+opts.body):'';" +
+                "document.title='\uD83D\uDD14 '+title+b;}catch(e){}" +
+                "try{return Orig?new Orig(title,opts):{close:function(){}};}" +
+                "catch(e){return{close:function(){}};}}" +
+                "Hook.permission='granted';" +
+                "Hook.requestPermission=function(cb){" +
+                "if(cb)try{cb('granted');}catch(e){}" +
+                "return Promise.resolve('granted');};" +
+                "try{window.Notification=Hook;}catch(e){}" +
+                "}catch(e){}})();"
+        )
+    }
+
+    private fun pauseMedia(session: GeckoSession) {
+        runScript(
+            session,
+            "(function(){try{document.querySelectorAll('video,audio')" +
+                ".forEach(function(m){try{m.pause();}catch(e){}});" +
+                "}catch(e){}})();"
+        )
     }
 
     private fun removeForceDark(session: GeckoSession) {
@@ -426,7 +473,10 @@ object GeckoPortal {
 
             override fun onPageStop(session: GeckoSession, success: Boolean) {
                 emit("progress", tid, 100)
-                if (success) applyForceDark(session)
+                if (success) {
+                    applyForceDark(session)
+                    injectNotifyHook(session)
+                }
             }
         }
         session.contentDelegate = object : GeckoSession.ContentDelegate {

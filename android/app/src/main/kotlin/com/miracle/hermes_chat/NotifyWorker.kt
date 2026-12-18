@@ -35,11 +35,15 @@ object HermesNotify {
         } catch (_: Exception) {}
     }
 
-    fun show(context: Context, id: Int, title: String, body: String) {
+    fun show(context: Context, id: Int, title: String, body: String, portalTid: String? = null) {
         try {
         ensureChannel(context)
         val intent = Intent(context, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                Intent.FLAG_ACTIVITY_SINGLE_TOP
+            if (!portalTid.isNullOrEmpty()) putExtra("portal_tid", portalTid)
+            // 每次通知 intent 唯一，避免 PendingIntent 复用旧 extra。
+            data = android.net.Uri.parse("hermes://notify/$id/${portalTid ?: ""}")
         }
         val pending = PendingIntent.getActivity(
             context, id, intent,

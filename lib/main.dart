@@ -1850,6 +1850,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   double _balanceThreshold = 5;
   bool _listening = false;
   bool _voiceCall = false;
+  bool _liveActivityExpanded = false; // 实时执行记录默认折叠
   String _speechStatus = '';
   StreamSubscription<dynamic>? _speechSub;
   Timer? _notifTimer;
@@ -2735,6 +2736,16 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       await _persistConversations(force: true);
       _scrollChatToBottom();
       unawaited(_refreshBalance());
+      // App 不在前台（或不在这个对话）时，回复完成必弹系统通知；
+      // 前台服务 JobWatch 是另一道保险，两边 id 不同可能各弹一条，
+      // 以这里为准时 JobWatch 只在进程被杀/Dart 停摆时补位。
+      if (!_appResumed || _currentConversationId != conversation.id) {
+        final String preview = result.content.trim();
+        unawaited(_showSystemNotification(
+          '神 · Hermes 回复完成',
+          preview.isEmpty ? '回复已完成，点开查看' : preview,
+        ));
+      }
       if (_voiceCall && _currentConversationId == conversation.id) {
         unawaited(_speak(result.content));
         final int secs = (result.content.length / 4).ceil().clamp(2, 60);
@@ -3325,40 +3336,65 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             ),
           ),
         if (_waitStatus.isNotEmpty || _status.isNotEmpty)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 2, 16, 4),
-            child: Text(
-              _waitStatus.isNotEmpty ? _waitStatus : _status,
-              textAlign: TextAlign.center,
-              style: TextStyle(color: kDim, fontSize: 13),
-            ),
-          ),
-        if (_currentRequest != null && _currentRequest!.activity.isNotEmpty)
           Container(
             margin: const EdgeInsets.fromLTRB(16, 2, 16, 6),
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
             decoration: BoxDecoration(
               color: kReasonBg,
-              borderRadius: BorderRadius.circular(12),
+              borderRadius: BorderRadius.circular(10),
               border: Border.all(color: kLine),
             ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,
               children: <Widget>[
-                for (final String line in _currentRequest!.activity.length > 6
-                    ? _currentRequest!.activity
-                        .sublist(_currentRequest!.activity.length - 6)
-                    : _currentRequest!.activity)
-                  Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 1),
-                    child: Text(
-                      line,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(color: kDim, fontSize: 12.5, height: 1.35),
+                InkWell(
+                  onTap: () => setState(
+                      () => _liveActivityExpanded = !_liveActivityExpanded),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 5),
+                    child: Row(
+                      children: <Widget>[
+                        Icon(
+                          _liveActivityExpanded
+                              ? Icons.keyboard_arrow_down
+                              : Icons.keyboard_arrow_right,
+                          size: 16,
+                          color: kDim,
+                        ),
+                        const SizedBox(width: 2),
+                        Expanded(
+                          child: Text(
+                            _waitStatus.isNotEmpty ? _waitStatus : _status,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(color: kDim, fontSize: 12.5),
+                          ),
+                        ),
+                      ],
                     ),
                   ),
+                ),
+                if (_liveActivityExpanded &&
+                    _currentRequest != null &&
+                    _currentRequest!.activity.isNotEmpty) ...<Widget>[
+                  for (final String line
+                      in _currentRequest!.activity.length > 6
+                          ? _currentRequest!.activity.sublist(
+                              _currentRequest!.activity.length - 6)
+                          : _currentRequest!.activity)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 1),
+                      child: Text(
+                        line,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style:
+                            TextStyle(color: kDim, fontSize: 12.5, height: 1.35),
+                      ),
+                    ),
+                  const SizedBox(height: 6),
+                ],
               ],
             ),
           ),
@@ -4389,9 +4425,7 @@ class _MessageViewState extends State<_MessageView> {
   @override
   void didUpdateWidget(covariant _MessageView oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.message.isStreaming && !_reasoningTouched) {
-      _reasoningExpanded = true;
-    }
+    // 思考过程默认折叠，只有用户主动点开才展开（流式也不自动展开）。
     if (widget.message.isStreaming && !_animating) {
       _animating = true;
       _shown = 0;

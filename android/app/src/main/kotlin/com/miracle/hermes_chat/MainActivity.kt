@@ -66,6 +66,24 @@ class MainActivity : FlutterActivity() {
     override fun onResume() {
         super.onResume()
         JobWatchService.appForeground = true
+        capturePortalIntent(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        capturePortalIntent(intent)
+    }
+
+    // 点网页通知进来：记下要回的探索标签，Dart 恢复前台时取走并切换。
+    private fun capturePortalIntent(intent: Intent?) {
+        try {
+            val tid = intent?.getStringExtra("portal_tid") ?: return
+            if (tid.isNotEmpty()) {
+                getSharedPreferences("hermes_notify", Context.MODE_PRIVATE).edit()
+                    .putString("pending_portal_tid", tid).apply()
+            }
+        } catch (_: Exception) {}
     }
 
     override fun onPause() {
@@ -216,9 +234,16 @@ class MainActivity : FlutterActivity() {
                             this,
                             (call.argument<Int>("id") ?: 1),
                             call.argument<String>("title") ?: "Hermes",
-                            call.argument<String>("body") ?: ""
+                            call.argument<String>("body") ?: "",
+                            call.argument<String>("portalTid")
                         ) } catch (_: Exception) {}
                         result.success(true)
+                    }
+                    "takePendingPortal" -> {
+                        val prefs = getSharedPreferences("hermes_notify", Context.MODE_PRIVATE)
+                        val tid = prefs.getString("pending_portal_tid", "") ?: ""
+                        prefs.edit().remove("pending_portal_tid").apply()
+                        result.success(tid)
                     }
                     else -> result.notImplemented()
                 }

@@ -111,6 +111,11 @@ class _OpenTab {
   _OpenTab(this.site, {this.parentTid});
   PortalSite site;
   int progress = 0;
+  String lastTitle = '';
+  String baselineTitle = ''; // 切到后台时的标题，变化=有新消息/回复
+  int baselineUnread = 0;
+  bool wasForegroundLoaded = false; // 曾在前台加载完，才有资格报变化
+  DateTime? lastNotifyAt;
   final String? parentTid; // 登录弹窗标签的原标签 tid，关弹窗后切回
   bool get isPopup => parentTid != null;
   String get tid => site.key;
@@ -157,6 +162,8 @@ class _PortalPageState extends State<PortalPage> with WidgetsBindingObserver {
 
   static const MethodChannel _gecko = MethodChannel('hermes/gecko');
   static const MethodChannel _geckoEvents = MethodChannel('hermes/gecko_events');
+  static const MethodChannel _notify = MethodChannel('hermes/notify');
+  bool _appResumed = true;
 
   /// 暗色同步到网页：Gecko 内核 prefers-color-scheme 跟随 App，
   /// 支持暗色的站点自动变暗；原生侧刷新已打开标签即时生效。
@@ -208,11 +215,13 @@ class _PortalPageState extends State<PortalPage> with WidgetsBindingObserver {
       _applyDarkToTabs(force: true);
     }
     if (!oldWidget.active && widget.active) {
+      unawaited(_takePendingPortal());
       // 回到探索页时再同步一次，防止开关在别的页面切换时原生侧漏收。
       _applyDarkToTabs();
       if (_current >= 0) _focusCurrent();
     }
     if (oldWidget.active && !widget.active) {
+      _captureBaselines();
       // 切到对话/文件库：全部网页暂停（含视频），不再后台发热。
       try { _gecko.invokeMethod<bool>('suspendAll'); } catch (_) {}
     }
@@ -220,15 +229,86 @@ class _PortalPageState extends State<PortalPage> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    _appResumed = state == AppLifecycleState.resumed;
     if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.inactive ||
         state == AppLifecycleState.hidden) {
+      _captureBaselines();
       try { _gecko.invokeMethod<bool>('suspendAll'); } catch (_) {}
-    } else if (state == AppLifecycleState.resumed &&
-        widget.active &&
-        _current >= 0) {
-      _focusCurrent();
+    } else if (state == AppLifecycleState.resumed) {
+      unawaited(_takePendingPortal());
+      if (widget.active && _current >= 0) _focusCurrent();
     }
+  }
+
+  static int _unreadOf(String title) {
+    final RegExpMatch? m =
+        RegExp(r'[\(\[【](\d{1,4})[\)\]】]').firstMatch(title);
+    return m == null ? 0 : (int.tryParse(m.group(1)!) ?? 0);
+  }
+
+  /// 标签进后台时记标题基线，之后标题变化/未读数增加=新消息。
+  void _captureBaselines() {
+    for (final _OpenTab t in _tabs) {
+      t.baselineTitle = t.lastTitle;
+      t.baselineUnread = _unreadOf(t.lastTitle);
+    }
+  }
+
+  bool _tabBackground(int i) =>
+      !_appResumed || !widget.active || i != _current;
+
+  void _onTitle(int i, String title) {
+    final _OpenTab tab = _tabs[i];
+    final bool background = _tabBackground(i);
+    if (!background) {
+      tab.lastTitle = title;
+      tab.baselineTitle = title;
+      tab.baselineUnread = _unreadOf(title);
+      if (tab.progress >= 100) tab.wasForegroundLoaded = true;
+      return;
+    }
+    final bool bell = title.startsWith('🔔');
+    final int unread = _unreadOf(title);
+    final bool changed = tab.wasForegroundLoaded &&
+        tab.baselineTitle.isNotEmpty &&
+        title != tab.baselineTitle &&
+        title.trim().isNotEmpty;
+    tab.lastTitle = title;
+    if (!bell && unread <= tab.baselineUnread && !changed) return;
+    final DateTime now = DateTime.now();
+    if (tab.lastNotifyAt != null &&
+        now.difference(tab.lastNotifyAt!) < const Duration(seconds: 60)) {
+      return; // 同标签一分钟最多一条，防标题抖动刷屏
+    }
+    tab.lastNotifyAt = now;
+    tab.baselineTitle = title;
+    tab.baselineUnread = unread;
+    final String body = bell ? title.substring(1).trim() : title;
+    try {
+      _notify.invokeMethod<bool>('show', <String, dynamic>{
+        'id': 88000 + (tab.tid.hashCode.abs() % 1000),
+        'title': '神 · ${tab.site.name} 有新消息',
+        'body': body.isEmpty ? '点开查看' : body,
+        'portalTid': tab.tid,
+      });
+    } catch (_) {}
+  }
+
+  /// 点系统通知回来：切到探索页对应标签。
+  Future<void> _takePendingPortal() async {
+    try {
+      final String? tid =
+          await _notify.invokeMethod<String>('takePendingPortal');
+      if (tid == null || tid.isEmpty || !mounted) return;
+      final int i = _tabs.indexWhere((_OpenTab t) => t.tid == tid);
+      if (i < 0) return;
+      widget.onSelectMainTab?.call(2);
+      setState(() => _current = i);
+      _hideChrome();
+      _notifyWebMode();
+      _focusCurrent();
+    } catch (_) {}
   }
 
   @override
@@ -298,13 +378,20 @@ class _PortalPageState extends State<PortalPage> with WidgetsBindingObserver {
       }
       final int i = _tabs.indexWhere((_OpenTab t) => t.tid == tid);
       if (i < 0 || !mounted) return;
-      if (call.method == 'progress') {
+      if (call.method == 'title') {
+        _onTitle(i, (args['value'] ?? '').toString());
+      } else if (call.method == 'progress') {
         final int v = (args['value'] as num?)?.toInt() ?? 0;
         // 进度节流：变化太小不重绘整页，省电。
         if (v == 100 || (v - _tabs[i].progress).abs() >= 10) {
           setState(() => _tabs[i].progress = v);
         } else {
           _tabs[i].progress = v;
+        }
+        if (v >= 100 && !_tabBackground(i)) {
+          _tabs[i].wasForegroundLoaded = true;
+          _tabs[i].baselineTitle = _tabs[i].lastTitle;
+          _tabs[i].baselineUnread = _unreadOf(_tabs[i].lastTitle);
         }
       } else if (call.method == 'crash') {
         ScaffoldMessenger.of(context).showSnackBar(
