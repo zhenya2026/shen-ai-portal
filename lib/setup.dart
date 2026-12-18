@@ -87,6 +87,35 @@ class _ConnectionFormState extends State<ConnectionForm> {
     await p.setString('files_user', _filesUser.text.trim());
     await p.setString('files_pass', _filesPass.text.trim());
     await p.setBool('setup_done', true);
+    // 多服务器：输入一台就在服务器列表出现一台，再输入新地址出现第二台；
+    // 同地址再保存只更新。密钥单独存 server_secrets，不进配置备份。
+    if (_base.isNotEmpty) {
+      final Uri u = Uri.parse(_base);
+      List<dynamic> list = <dynamic>[];
+      try {
+        list = jsonDecode(p.getString('server_list') ?? '[]') as List<dynamic>;
+      } catch (_) {}
+      list.removeWhere((dynamic e) =>
+          e is Map && (e['base_url'] ?? '').toString() == _base);
+      list.add(<String, dynamic>{
+        'name': u.host,
+        'host': u.host,
+        'port': u.hasPort ? u.port : (u.scheme == 'https' ? 443 : 80),
+        'base_url': _base,
+      });
+      await p.setString('server_list', jsonEncode(list));
+      Map<String, dynamic> secrets = <String, dynamic>{};
+      try {
+        final dynamic d = jsonDecode(p.getString('server_secrets') ?? '{}');
+        if (d is Map) secrets = Map<String, dynamic>.from(d);
+      } catch (_) {}
+      secrets[_base] = <String, dynamic>{
+        'files_user': _filesUser.text.trim(),
+        'files_pass': _filesPass.text.trim(),
+        'gateway_key': _gatewayKey.text.trim(),
+      };
+      await p.setString('server_secrets', jsonEncode(secrets));
+    }
     widget.onSaved?.call();
   }
 
@@ -242,11 +271,11 @@ class _ConnectionFormState extends State<ConnectionForm> {
       padding: const EdgeInsets.all(16),
       children: <Widget>[
         const Text(
-          '连接你自己的云服务器',
+          '添加 / 连接服务器',
           style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
         ),
         const SizedBox(height: 4),
-        const Text('密钥只保存在本机，不上传。没有服务器？看下方一键部署说明。'),
+        const Text('保存后这台会出现在服务器列表，并设为当前；再输入另一台地址保存，列表就多一台。密钥只保存在本机。'),
         const SizedBox(height: 16),
         _field(_server, '服务器地址', hint: '如 http://1.2.3.4 或 https://你的域名'),
         _field(_gatewayKey, '网关密钥', obscure: true),

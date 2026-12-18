@@ -10,6 +10,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'config_backup.dart';
 import 'portal.dart';
 import 'settings.dart';
 import 'setup.dart';
@@ -1082,7 +1083,8 @@ class ApiClient {
           .openUrl(method, uri)
           .timeout(const Duration(seconds: 20));
       request.headers.set(HttpHeaders.acceptHeader, 'application/json');
-      request.headers.set(HttpHeaders.authorizationHeader, _serverFilesAuth);
+      request.headers.set(HttpHeaders.authorizationHeader,
+          auth == null || auth.isEmpty ? _serverFilesAuth : auth);
       if (body != null) {
         final List<int> bytes = utf8.encode(jsonEncode(body));
         request.headers.contentType = ContentType.json;
@@ -1500,19 +1502,24 @@ class ApiClient {
     return null;
   }
 
-  static Uri _serverRootUri(String path) =>
-      Uri.parse(gFilesUrl).resolve(path);
+  static Uri _serverRootUri(String path, [String? root]) =>
+      Uri.parse(root == null || root.isEmpty ? gFilesUrl : '$root/').resolve(path);
+
+  static String basicAuth(String user, String pass) =>
+      'Basic ${base64Encode(utf8.encode('$user:$pass'))}';
 
   static Future<dynamic> _basicJson(
     String method,
     String path, [
     Map<String, dynamic>? body,
+    String? root,
+    String? auth,
   ]) async {
     final HttpClient client = HttpClient()
       ..connectionTimeout = const Duration(seconds: 20);
     try {
       final HttpClientRequest request = await client
-          .openUrl(method, _serverRootUri(path))
+          .openUrl(method, _serverRootUri(path, root))
           .timeout(const Duration(seconds: 30));
       request.headers.set(HttpHeaders.acceptHeader, 'application/json');
       request.headers.set(HttpHeaders.authorizationHeader, _serverFilesAuth);
@@ -1576,28 +1583,29 @@ class ApiClient {
     await _basicJson('DELETE', '/notifications/$id');
   }
 
-  static Future<void> restartGateway() async {
-    await _basicJson('POST', '/restart', <String, dynamic>{});
+  static Future<void> restartGateway({String? root, String? auth}) async {
+    await _basicJson('POST', '/restart', <String, dynamic>{}, root, auth);
   }
 
-  static Future<Map<String, dynamic>> fetchModelConfig() async {
-    final dynamic d = await _basicJson('GET', '/model-config');
+  static Future<Map<String, dynamic>> fetchModelConfig(
+      {String? root, String? auth}) async {
+    final dynamic d = await _basicJson('GET', '/model-config', null, root, auth);
     return d is Map
         ? Map<String, dynamic>.from(d)
         : <String, dynamic>{};
   }
 
   static Future<Map<String, dynamic>> saveModelConfig(
-      Map<String, dynamic> body) async {
-    final dynamic d = await _basicJson('POST', '/model-config', body);
+      Map<String, dynamic> body, {String? root, String? auth}) async {
+    final dynamic d = await _basicJson('POST', '/model-config', body, root, auth);
     return d is Map
         ? Map<String, dynamic>.from(d)
         : <String, dynamic>{};
   }
 
   static Future<Map<String, dynamic>> testModelConfig(
-      Map<String, dynamic> body) async {
-    final dynamic d = await _basicJson('POST', '/model-test', body);
+      Map<String, dynamic> body, {String? root, String? auth}) async {
+    final dynamic d = await _basicJson('POST', '/model-test', body, root, auth);
     return d is Map
         ? Map<String, dynamic>.from(d)
         : <String, dynamic>{};
@@ -1651,16 +1659,17 @@ class ApiClient {
     return '归属地查询失败';
   }
 
-  static Future<Map<String, dynamic>> fetchServerStatus() async {
+  static Future<Map<String, dynamic>> fetchServerStatus({String? root, String? auth}) async {
     final HttpClient client = HttpClient()
       ..connectionTimeout = const Duration(seconds: 20);
     try {
-      final Uri uri = Uri.parse(gFilesUrl).resolve('/status');
+      final Uri uri = _serverRootUri('/status', root);
       final HttpClientRequest request = await client
           .getUrl(uri)
           .timeout(const Duration(seconds: 20));
       request.headers.set(HttpHeaders.acceptHeader, 'application/json');
-      request.headers.set(HttpHeaders.authorizationHeader, _serverFilesAuth);
+      request.headers.set(HttpHeaders.authorizationHeader,
+          auth == null || auth.isEmpty ? _serverFilesAuth : auth);
       final HttpClientResponse response = await request.close().timeout(
         const Duration(seconds: 20),
       );
@@ -3068,23 +3077,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 ),
               ),
             if (!webFull) _buildHeader(),
-            if (!webFull && _balanceValue != null && _balanceValue! < _balanceThreshold)
-              Container(
-                width: double.infinity,
-                margin: const EdgeInsets.fromLTRB(14, 2, 14, 6),
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 14,
-                  vertical: 10,
-                ),
-                decoration: BoxDecoration(
-                  color: kErrorBg,
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                child: Text(
-                  'DeepSeek 余额只剩 ¥${_balanceValue!.toStringAsFixed(2)}，记得充值，不然 Hermes 会停。',
-                  style: const TextStyle(color: kErrorText, fontSize: 14),
-                ),
-              ),
             Expanded(
               child: IndexedStack(
                 index: _tab,
@@ -3304,9 +3296,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                   builder: (BuildContext ctx) => SettingsPage(
                     dark: widget.dark,
                     onToggleDark: widget.onToggleDark,
-                    onOpenModelConfig: () => Navigator.of(ctx).push(
+                    onOpenConfigBackup: () => Navigator.of(ctx).push(
                       MaterialPageRoute<void>(
-                        builder: (_) => const _ModelConfigPage(),
+                        builder: (_) => ConfigBackupPage(
+                          serverRoot: Uri.parse(gFilesUrl)
+                              .replace(path: '', query: null)
+                              .toString(),
+                          authHeader: ApiClient.serverFilesAuth,
+                        ),
                       ),
                     ),
                   ),
@@ -3483,23 +3480,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 onPressed: _showAttachMenu,
                 icon: const Icon(Icons.add),
                 tooltip: '发图片 / 上传文件',
-              ),
-              const SizedBox(width: 8),
-              IconButton.outlined(
-                onPressed: () {
-                  setState(() => _voiceCall = !_voiceCall);
-                  if (_voiceCall) {
-                    _showSnack('实时通话已开：说话即可，回复会朗读');
-                    unawaited(_startSpeech());
-                  } else {
-                    _showSnack('实时通话已关');
-                    unawaited(_stopSpeech());
-                    unawaited(_stopTts());
-                  }
-                },
-                icon: Icon(_voiceCall ? Icons.call_end : Icons.call_outlined,
-                    color: _voiceCall ? kErrorText : null),
-                tooltip: '实时通话',
               ),
               const SizedBox(width: 8),
               GestureDetector(
@@ -5059,15 +5039,26 @@ class _SearchPageState extends State<_SearchPage> {
 }
 
 class _ServerEntry {
-  _ServerEntry(this.name, this.host, this.port, {this.isMain = false});
-  final String name;
+  _ServerEntry(this.name, this.host, this.port,
+      {this.baseUrl = '', this.filesUser = '', this.filesPass = '',
+      this.gatewayKey = '', this.isActive = false});
+  String name;
   final String host;
   final int port;
-  final bool isMain;
+  String baseUrl;
+  String filesUser;
+  String filesPass;
+  String gatewayKey;
+  bool isActive;
   int? pingMs;
   bool checking = true;
   String get status =>
       checking ? '检测中' : (pingMs == null ? '离线' : (pingMs! > 800 ? '网络异常' : '在线'));
+  bool get hasCreds => filesUser.isNotEmpty && filesPass.isNotEmpty;
+  String get root => baseUrl.isNotEmpty ? baseUrl : 'http://$host:$port';
+  String get auth => hasCreds
+      ? ApiClient.basicAuth(filesUser, filesPass)
+      : (isActive ? ApiClient.serverFilesAuth : '');
 }
 
 class _ServerStatusPage extends StatefulWidget {
@@ -5079,7 +5070,6 @@ class _ServerStatusPage extends StatefulWidget {
 
 class _ServerStatusPageState extends State<_ServerStatusPage> {
   List<_ServerEntry> _servers = <_ServerEntry>[];
-  Map<String, dynamic>? _mainStatus;
   bool _restarting = false;
 
   @override
@@ -5089,33 +5079,50 @@ class _ServerStatusPageState extends State<_ServerStatusPage> {
   }
 
   Future<void> _load() async {
-    final Uri mainUri = Uri.parse(gFilesUrl);
-    final List<_ServerEntry> list = <_ServerEntry>[
-      _ServerEntry('Hermes 主服务器', mainUri.host,
-          mainUri.hasPort ? mainUri.port : 80,
-          isMain: true),
-    ];
+    final SharedPreferences prefs = await SharedPreferences.getInstance();
+    String activeBase = prefs.getString('base_url') ?? '';
+    if (activeBase.isEmpty) activeBase = kDefaultUrl;
+    Map<String, dynamic> secrets = <String, dynamic>{};
     try {
-      final SharedPreferences prefs = await SharedPreferences.getInstance();
+      final dynamic d = jsonDecode(prefs.getString('server_secrets') ?? '{}');
+      if (d is Map) secrets = Map<String, dynamic>.from(d);
+    } catch (_) {}
+    final List<_ServerEntry> list = <_ServerEntry>[];
+    final Set<String> seen = <String>{};
+    void addEntry(String name, String base, String host, int port) {
+      final String key = base.isNotEmpty ? base : '$host:$port';
+      if (key.isEmpty || seen.contains(key)) return;
+      seen.add(key);
+      final Map sec = secrets[key] is Map ? secrets[key] as Map : <dynamic, dynamic>{};
+      final bool active = base.isNotEmpty && base == activeBase;
+      list.add(_ServerEntry(
+        name.isEmpty ? host : name, host, port,
+        baseUrl: base,
+        filesUser: (sec['files_user'] ?? (active ? gFilesUser : '')).toString(),
+        filesPass: (sec['files_pass'] ?? (active ? gFilesPass : '')).toString(),
+        gatewayKey: (sec['gateway_key'] ?? '').toString(),
+        isActive: active,
+      ));
+    }
+    // 当前服务器永远第一台
+    final Uri au = Uri.parse(activeBase);
+    addEntry('Hermes 主服务器', activeBase, au.host,
+        au.hasPort ? au.port : (au.scheme == 'https' ? 443 : 80));
+    try {
       final List<dynamic> raw =
           jsonDecode(prefs.getString('server_list') ?? '[]') as List<dynamic>;
       for (final dynamic e in raw) {
         if (e is Map) {
-          list.add(_ServerEntry(
-            (e['name'] ?? '').toString(),
-            (e['host'] ?? '').toString(),
-            (e['port'] as num?)?.toInt() ?? 80,
-          ));
+          addEntry((e['name'] ?? '').toString(),
+              (e['base_url'] ?? '').toString(),
+              (e['host'] ?? '').toString(),
+              (e['port'] as num?)?.toInt() ?? 80);
         }
       }
     } catch (_) {}
     if (!mounted) return;
     setState(() => _servers = list);
     unawaited(_pingAll());
-    try {
-      final Map<String, dynamic> d = await ApiClient.fetchServerStatus();
-      if (mounted) setState(() => _mainStatus = d);
-    } catch (_) {}
   }
 
   Future<void> _pingAll() async {
@@ -5130,79 +5137,112 @@ class _ServerStatusPageState extends State<_ServerStatusPage> {
     }));
   }
 
-  Future<void> _saveCustom() async {
+  Future<void> _saveAll() async {
     final SharedPreferences prefs = await SharedPreferences.getInstance();
     await prefs.setString(
       'server_list',
       jsonEncode(_servers
-          .where((_ServerEntry e) => !e.isMain)
           .map((_ServerEntry e) => <String, dynamic>{
                 'name': e.name,
                 'host': e.host,
                 'port': e.port,
+                'base_url': e.baseUrl,
               })
           .toList()),
     );
+    final Map<String, dynamic> secrets = <String, dynamic>{};
+    for (final _ServerEntry e in _servers) {
+      final String key = e.baseUrl.isNotEmpty ? e.baseUrl : '${e.host}:${e.port}';
+      if (e.hasCreds || e.gatewayKey.isNotEmpty) {
+        secrets[key] = <String, dynamic>{
+          'files_user': e.filesUser,
+          'files_pass': e.filesPass,
+          'gateway_key': e.gatewayKey,
+        };
+      }
+    }
+    await prefs.setString('server_secrets', jsonEncode(secrets));
   }
 
   Future<void> _addServer() async {
     final TextEditingController nameC = TextEditingController();
-    final TextEditingController hostC = TextEditingController();
-    final TextEditingController portC = TextEditingController(text: '80');
+    final TextEditingController addrC = TextEditingController();
+    final TextEditingController gwC = TextEditingController();
+    final TextEditingController userC = TextEditingController();
+    final TextEditingController passC = TextEditingController();
     final bool? ok = await showDialog<bool>(
       context: context,
       builder: (BuildContext ctx) => AlertDialog(
         title: const Text('添加服务器'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            TextField(
-                controller: nameC,
-                decoration: const InputDecoration(labelText: '名称')),
-            TextField(
-                controller: hostC,
-                decoration: const InputDecoration(labelText: 'IP 或域名')),
-            TextField(
-                controller: portC,
-                keyboardType: TextInputType.number,
-                decoration: const InputDecoration(labelText: '端口')),
-          ],
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              TextField(controller: nameC,
+                  decoration: const InputDecoration(labelText: '名称（可选）')),
+              TextField(controller: addrC,
+                  decoration: const InputDecoration(
+                      labelText: '服务器地址', hintText: '如 http://1.2.3.4')),
+              TextField(controller: gwC, obscureText: true,
+                  decoration: const InputDecoration(labelText: '网关密钥（可选）')),
+              TextField(controller: userC,
+                  decoration: const InputDecoration(labelText: '文件库账号（可选）')),
+              TextField(controller: passC, obscureText: true,
+                  decoration: const InputDecoration(labelText: '文件库密码（可选）')),
+              const SizedBox(height: 8),
+              Text('填了文件库账号密码，才能对这台做模型配置和重启。',
+                  style: TextStyle(color: kDim, fontSize: 12.5)),
+            ],
+          ),
         ),
         actions: <Widget>[
-          TextButton(
-              onPressed: () => Navigator.pop(ctx, false),
+          TextButton(onPressed: () => Navigator.pop(ctx, false),
               child: const Text('取消')),
-          FilledButton(
-              onPressed: () => Navigator.pop(ctx, true),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true),
               child: const Text('添加')),
         ],
       ),
     );
-    if (ok != true || hostC.text.trim().isEmpty || !mounted) return;
+    String addr = addrC.text.trim();
+    if (ok != true || addr.isEmpty || !mounted) return;
+    if (!addr.startsWith('http://') && !addr.startsWith('https://')) {
+      addr = 'http://$addr';
+    }
+    while (addr.endsWith('/')) {
+      addr = addr.substring(0, addr.length - 1);
+    }
+    final Uri u = Uri.parse(addr);
+    if (u.host.isEmpty) return;
+    if (_servers.any((_ServerEntry e) => e.baseUrl == addr)) {
+      ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('这台服务器已在列表里')));
+      return;
+    }
     final _ServerEntry entry = _ServerEntry(
-      nameC.text.trim().isEmpty ? hostC.text.trim() : nameC.text.trim(),
-      hostC.text.trim(),
-      int.tryParse(portC.text.trim()) ?? 80,
+      nameC.text.trim().isEmpty ? u.host : nameC.text.trim(),
+      u.host, u.hasPort ? u.port : (u.scheme == 'https' ? 443 : 80),
+      baseUrl: addr,
+      filesUser: userC.text.trim(),
+      filesPass: passC.text.trim(),
+      gatewayKey: gwC.text.trim(),
     );
     setState(() => _servers.add(entry));
-    await _saveCustom();
+    await _saveAll();
     entry.pingMs = await ApiClient.pingHost(entry.host, entry.port);
     entry.checking = false;
     if (mounted) setState(() {});
   }
 
-  Future<void> _restart() async {
+  Future<void> _restart(_ServerEntry e) async {
     final bool? ok = await showDialog<bool>(
       context: context,
       builder: (BuildContext ctx) => AlertDialog(
-        title: const Text('重启 Hermes 网关'),
+        title: Text('重启 ${e.name} 的网关'),
         content: const Text('重启约需几秒，期间对话会短暂断开。确定重启？'),
         actions: <Widget>[
-          TextButton(
-              onPressed: () => Navigator.pop(ctx, false),
+          TextButton(onPressed: () => Navigator.pop(ctx, false),
               child: const Text('取消')),
-          FilledButton(
-              onPressed: () => Navigator.pop(ctx, true),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true),
               child: const Text('重启')),
         ],
       ),
@@ -5210,30 +5250,58 @@ class _ServerStatusPageState extends State<_ServerStatusPage> {
     if (ok != true || !mounted) return;
     setState(() => _restarting = true);
     try {
-      await ApiClient.restartGateway();
+      await ApiClient.restartGateway(root: e.root, auth: e.auth);
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('已发送重启，几秒后自动刷新状态')));
+            const SnackBar(content: Text('已发送重启，几秒后刷新状态')));
       }
       await Future<void>.delayed(const Duration(seconds: 6));
       await _load();
-    } catch (e) {
+    } catch (err) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-            content: Text(e is ApiException ? e.message : '重启失败：$e')));
+            content: Text(err is ApiException ? err.message : '重启失败：$err')));
       }
     } finally {
       if (mounted) setState(() => _restarting = false);
     }
   }
 
+  Future<void> _setActive(_ServerEntry e) async {
+    final SharedPreferences prefs = await SharedPreferences.getInstance();
+    await prefs.setString('base_url', e.root);
+    if (e.gatewayKey.isNotEmpty) {
+      await prefs.setString('api_key', e.gatewayKey);
+    }
+    if (e.hasCreds) {
+      await prefs.setString('files_user', e.filesUser);
+      await prefs.setString('files_pass', e.filesPass);
+      gFilesUser = e.filesUser;
+      gFilesPass = e.filesPass;
+      gFilesUrl = '${e.root}/files/';
+    }
+    await prefs.setBool('setup_done', true);
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('已切换当前服务器为 ${e.name}，回对话页生效')));
+    }
+    await _load();
+  }
+
   Future<void> _detail(_ServerEntry e) async {
     final String ip = await ApiClient.resolveIp(e.host);
     final String geo = await ApiClient.ipGeo(ip);
+    Map<String, dynamic>? st;
+    if (e.auth.isNotEmpty) {
+      try {
+        st = await ApiClient.fetchServerStatus(root: e.root, auth: e.auth);
+      } catch (_) {}
+    }
     if (!mounted) return;
     await showModalBottomSheet<void>(
       context: context,
       showDragHandle: true,
+      isScrollControlled: true,
       builder: (BuildContext ctx) => SafeArea(
         child: Padding(
           padding: const EdgeInsets.fromLTRB(20, 4, 20, 24),
@@ -5241,26 +5309,25 @@ class _ServerStatusPageState extends State<_ServerStatusPage> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
-              Text(e.name,
-                  style: const TextStyle(
-                      fontSize: 20, fontWeight: FontWeight.w700)),
+              Text('${e.name}${e.isActive ? '（当前）' : ''}',
+                  style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w700)),
               const SizedBox(height: 12),
               Text('状态：${e.status}${e.pingMs != null ? ' · ${e.pingMs} ms' : ''}'),
-              Text('地址：${e.host}:${e.port}'),
+              Text('地址：${e.root}'),
               Text('IP：$ip'),
               Text('归属地：$geo'),
-              if (e.isMain && _mainStatus != null) ...<Widget>[
+              if (st != null) ...<Widget>[
                 const SizedBox(height: 8),
-                Text('网关：${_mainStatus!['hermes'] ?? '未知'}'),
-                Text('CPU 负载：${_mainStatus!['load'] ?? '未知'}'),
-                Text(
-                    '内存：已用 ${_mainStatus!['mem_used']} / 共 ${_mainStatus!['mem_total']}'),
-                Text(
-                    '磁盘：已用 ${_mainStatus!['disk_used']} / 共 ${_mainStatus!['disk_total']}（剩 ${_mainStatus!['disk_free']}）'),
-                Text('运行时间：${_mainStatus!['uptime'] ?? '未知'}'),
+                Text('网关：${st['hermes'] ?? '未知'}'),
+                Text('CPU 负载：${st['load'] ?? '未知'}'),
+                Text('内存：已用 ${st['mem_used']} / 共 ${st['mem_total']}'),
+                Text('磁盘：已用 ${st['disk_used']} / 共 ${st['disk_total']}（剩 ${st['disk_free']}）'),
+                Text('运行时间：${st['uptime'] ?? '未知'}'),
               ],
               const SizedBox(height: 16),
-              Row(
+              Wrap(
+                spacing: 10,
+                runSpacing: 10,
                 children: <Widget>[
                   FilledButton.icon(
                     onPressed: () async {
@@ -5269,38 +5336,66 @@ class _ServerStatusPageState extends State<_ServerStatusPage> {
                       setState(() {});
                       e.pingMs = await ApiClient.pingHost(e.host, e.port);
                       e.checking = false;
-                      if (mounted) setState(() {});
+                      if (mounted) {
+                        setState(() {});
+                        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+                            content: Text(e.pingMs == null
+                                ? '${e.name} 连接不上'
+                                : '${e.name} 连接 ${e.pingMs} ms')));
+                      }
                     },
                     icon: const Icon(Icons.network_ping, size: 18),
-                    label: const Text('Ping'),
+                    label: const Text('连接测试'),
                   ),
-                  if (e.isMain) ...<Widget>[
-                    const SizedBox(width: 10),
+                  if (e.auth.isNotEmpty)
+                    OutlinedButton.icon(
+                      onPressed: () {
+                        Navigator.pop(ctx);
+                        Navigator.of(context).push(MaterialPageRoute<void>(
+                          builder: (_) => _ModelConfigPage(
+                              serverName: e.name, root: e.root, auth: e.auth),
+                        ));
+                      },
+                      icon: const Icon(Icons.smart_toy_outlined, size: 18),
+                      label: const Text('模型配置'),
+                    ),
+                  if (e.auth.isNotEmpty)
                     OutlinedButton.icon(
                       onPressed: _restarting
                           ? null
                           : () {
                               Navigator.pop(ctx);
-                              unawaited(_restart());
+                              unawaited(_restart(e));
                             },
                       icon: const Icon(Icons.restart_alt, size: 18),
                       label: const Text('重启网关'),
                     ),
-                  ],
-                  if (!e.isMain) ...<Widget>[
-                    const SizedBox(width: 10),
+                  if (!e.isActive)
+                    OutlinedButton.icon(
+                      onPressed: () {
+                        Navigator.pop(ctx);
+                        unawaited(_setActive(e));
+                      },
+                      icon: const Icon(Icons.check_circle_outline, size: 18),
+                      label: const Text('设为当前'),
+                    ),
+                  if (!e.isActive)
                     OutlinedButton.icon(
                       onPressed: () async {
                         Navigator.pop(ctx);
                         setState(() => _servers.remove(e));
-                        await _saveCustom();
+                        await _saveAll();
                       },
                       icon: const Icon(Icons.delete_outline, size: 18),
                       label: const Text('删除'),
                     ),
-                  ],
                 ],
               ),
+              if (e.auth.isEmpty) ...<Widget>[
+                const SizedBox(height: 10),
+                Text('这台没填文件库账号密码，只能看状态；删掉重加并填上后可做模型配置和重启。',
+                    style: TextStyle(color: kDim, fontSize: 12.5)),
+              ],
             ],
           ),
         ),
@@ -5324,23 +5419,9 @@ class _ServerStatusPageState extends State<_ServerStatusPage> {
         surfaceTintColor: Colors.transparent,
         actions: <Widget>[
           IconButton(
-            onPressed: () => Navigator.of(context).push(
-              MaterialPageRoute<void>(
-                builder: (_) => const _ModelConfigPage(),
-              ),
-            ),
-            icon: const Icon(Icons.smart_toy_outlined),
-            tooltip: '模型配置',
-          ),
-          IconButton(
-            onPressed: () => unawaited(_pingAll()),
-            icon: const Icon(Icons.network_ping),
-            tooltip: '全部 Ping',
-          ),
-          IconButton(
             onPressed: () => unawaited(_load()),
             icon: const Icon(Icons.refresh),
-            tooltip: '刷新',
+            tooltip: '刷新状态',
           ),
         ],
       ),
@@ -5350,132 +5431,76 @@ class _ServerStatusPageState extends State<_ServerStatusPage> {
         label: const Text('添加服务器'),
       ),
       body: SafeArea(
-        child: ListView(
+        child: GridView.count(
+          crossAxisCount: 3,
           padding: const EdgeInsets.fromLTRB(16, 8, 16, 90),
-          children: <Widget>[
-            GridView.count(
-              crossAxisCount: 3,
-              shrinkWrap: true,
-              physics: const NeverScrollableScrollPhysics(),
-              mainAxisSpacing: 12,
-              crossAxisSpacing: 12,
-              childAspectRatio: 0.85,
-              children: _servers
-                  .map((_ServerEntry e) => InkWell(
-                        onTap: () => unawaited(_detail(e)),
+          mainAxisSpacing: 12,
+          crossAxisSpacing: 12,
+          childAspectRatio: 0.85,
+          children: _servers
+              .map((_ServerEntry e) => InkWell(
+                    onTap: () => unawaited(_detail(e)),
+                    borderRadius: BorderRadius.circular(18),
+                    child: Container(
+                      decoration: BoxDecoration(
+                        color: kCard,
                         borderRadius: BorderRadius.circular(18),
-                        child: Container(
-                          decoration: BoxDecoration(
-                            color: kCard,
-                            borderRadius: BorderRadius.circular(18),
-                            border: Border.all(color: kLine),
-                          ),
-                          child: Column(
-                            mainAxisAlignment: MainAxisAlignment.center,
+                        border: Border.all(
+                            color: e.isActive ? kAccent : kLine,
+                            width: e.isActive ? 1.6 : 1),
+                      ),
+                      child: Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: <Widget>[
+                          Stack(
                             children: <Widget>[
-                              Stack(
-                                children: <Widget>[
-                                  Container(
-                                    width: 54,
-                                    height: 54,
-                                    decoration: BoxDecoration(
-                                      color: kReasonBg,
-                                      borderRadius: BorderRadius.circular(16),
-                                    ),
-                                    child: Icon(Icons.dns_outlined,
-                                        size: 28, color: kText),
-                                  ),
-                                  Positioned(
-                                    right: 2,
-                                    top: 2,
-                                    child: Container(
-                                      width: 12,
-                                      height: 12,
-                                      decoration: BoxDecoration(
-                                        color: _dotColor(e),
-                                        shape: BoxShape.circle,
-                                        border: Border.all(
-                                            color: kCard, width: 2),
-                                      ),
-                                    ),
-                                  ),
-                                ],
+                              Container(
+                                width: 54,
+                                height: 54,
+                                decoration: BoxDecoration(
+                                  color: kReasonBg,
+                                  borderRadius: BorderRadius.circular(16),
+                                ),
+                                child: Icon(Icons.dns_outlined,
+                                    size: 28, color: kText),
                               ),
-                              const SizedBox(height: 8),
-                              Padding(
-                                padding:
-                                    const EdgeInsets.symmetric(horizontal: 6),
-                                child: Text(e.name,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: const TextStyle(
-                                        fontSize: 13,
-                                        fontWeight: FontWeight.w600)),
-                              ),
-                              Text(
-                                e.checking
-                                    ? '检测中…'
-                                    : '${e.status}${e.pingMs != null ? ' ${e.pingMs}ms' : ''}',
-                                style:
-                                    TextStyle(color: kDim, fontSize: 12),
+                              Positioned(
+                                right: 2,
+                                top: 2,
+                                child: Container(
+                                  width: 12,
+                                  height: 12,
+                                  decoration: BoxDecoration(
+                                    color: _dotColor(e),
+                                    shape: BoxShape.circle,
+                                    border:
+                                        Border.all(color: kCard, width: 2),
+                                  ),
+                                ),
                               ),
                             ],
                           ),
-                        ),
-                      ))
-                  .toList(),
-            ),
-            const SizedBox(height: 18),
-            Row(
-              children: <Widget>[
-                Expanded(
-                  child: FilledButton.icon(
-                    onPressed: () => unawaited(_pingAll()),
-                    icon: const Icon(Icons.network_ping, size: 18),
-                    label: const Text('Ping 全部'),
-                  ),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: OutlinedButton.icon(
-                    onPressed: _restarting ? null : () => unawaited(_restart()),
-                    icon: _restarting
-                        ? const SizedBox(
-                            width: 16,
-                            height: 16,
-                            child: CircularProgressIndicator(strokeWidth: 2))
-                        : const Icon(Icons.restart_alt, size: 18),
-                    label: Text(_restarting ? '重启中…' : '重启网关'),
-                  ),
-                ),
-              ],
-            ),
-            if (_mainStatus != null) ...<Widget>[
-              const SizedBox(height: 18),
-              const Text('主服务器详情',
-                  style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700)),
-              const SizedBox(height: 8),
-              for (final (String, String) row in <(String, String)>[
-                ('Hermes 网关', '${_mainStatus!['hermes'] ?? '未知'}'),
-                ('CPU 负载', '${_mainStatus!['load'] ?? '未知'}'),
-                ('内存',
-                    '已用 ${_mainStatus!['mem_used']} / 共 ${_mainStatus!['mem_total']}'),
-                ('磁盘',
-                    '已用 ${_mainStatus!['disk_used']} / 共 ${_mainStatus!['disk_total']}（剩 ${_mainStatus!['disk_free']}）'),
-                ('运行时间', '${_mainStatus!['uptime'] ?? '未知'}'),
-              ])
-                Card(
-                  elevation: 0,
-                  color: kCard,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(16),
-                    side: BorderSide(color: kLine),
-                  ),
-                  margin: const EdgeInsets.only(bottom: 10),
-                  child: ListTile(title: Text(row.$1), subtitle: Text(row.$2)),
-                ),
-            ],
-          ],
+                          const SizedBox(height: 8),
+                          Padding(
+                            padding:
+                                const EdgeInsets.symmetric(horizontal: 6),
+                            child: Text(e.name,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                    fontSize: 13, fontWeight: FontWeight.w600)),
+                          ),
+                          Text(
+                            e.checking
+                                ? '检测中…'
+                                : '${e.status}${e.pingMs != null ? ' ${e.pingMs}ms' : ''}${e.isActive ? ' · 当前' : ''}',
+                            style: TextStyle(color: kDim, fontSize: 12),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ))
+              .toList(),
         ),
       ),
     );
@@ -5787,7 +5812,10 @@ const List<_ModelPreset> _kModelPresets = <_ModelPreset>[
 ];
 
 class _ModelConfigPage extends StatefulWidget {
-  const _ModelConfigPage();
+  const _ModelConfigPage({this.serverName = '', this.root, this.auth});
+  final String serverName;
+  final String? root;
+  final String? auth;
 
   @override
   State<_ModelConfigPage> createState() => _ModelConfigPageState();
@@ -5819,7 +5847,7 @@ class _ModelConfigPageState extends State<_ModelConfigPage> {
 
   Future<void> _load() async {
     try {
-      final Map<String, dynamic> d = await ApiClient.fetchModelConfig();
+      final Map<String, dynamic> d = await ApiClient.fetchModelConfig(root: widget.root, auth: widget.auth);
       if (!mounted) return;
       setState(() {
         _provider = (d['provider'] ?? 'deepseek').toString();
@@ -5859,7 +5887,7 @@ class _ModelConfigPageState extends State<_ModelConfigPage> {
     });
     try {
       final Map<String, dynamic> d =
-          await ApiClient.testModelConfig(_payload);
+          await ApiClient.testModelConfig(_payload, root: widget.root, auth: widget.auth);
       if (!mounted) return;
       setState(() {
         _status = d['ok'] == true
@@ -5905,7 +5933,7 @@ class _ModelConfigPageState extends State<_ModelConfigPage> {
     });
     try {
       final Map<String, dynamic> d =
-          await ApiClient.saveModelConfig(_payload);
+          await ApiClient.saveModelConfig(_payload, root: widget.root, auth: widget.auth);
       if (!mounted) return;
       _apiKey.clear();
       setState(() {
@@ -5942,7 +5970,7 @@ class _ModelConfigPageState extends State<_ModelConfigPage> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Text('模型配置'),
+        title: Text(widget.serverName.isEmpty ? '模型配置' : '模型配置 · ${widget.serverName}'),
         backgroundColor: kBg,
         surfaceTintColor: Colors.transparent,
       ),

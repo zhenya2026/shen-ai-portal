@@ -15,10 +15,12 @@ class SettingsPage extends StatefulWidget {
     required this.dark,
     required this.onToggleDark,
     this.onOpenModelConfig,
+    this.onOpenConfigBackup,
   });
   final bool dark;
   final Future<void> Function() onToggleDark;
   final VoidCallback? onOpenModelConfig;
+  final VoidCallback? onOpenConfigBackup;
 
   @override
   State<SettingsPage> createState() => _SettingsPageState();
@@ -173,21 +175,13 @@ class _SettingsPageState extends State<SettingsPage> {
                 ListTile(
                   leading: const Icon(Icons.cloud_outlined),
                   title: const Text('连接与模型'),
-                  subtitle: const Text('服务器地址/网关密钥/服务商/API Key/导入导出'),
+                  subtitle: const Text('添加服务器：输入一台，服务器列表多一台；再输入多第二台'),
                   onTap: () => Navigator.of(context).push(
                     MaterialPageRoute<void>(
                       builder: (_) => const ConnectionSettingsPage(),
                     ),
                   ),
                 ),
-                if (widget.onOpenModelConfig != null)
-                  ListTile(
-                    leading: const Icon(Icons.smart_toy_outlined),
-                    title: const Text('服务器模型配置'),
-                    subtitle:
-                        const Text('换 Hermes 的模型/API Key，保存后重启网关'),
-                    onTap: widget.onOpenModelConfig,
-                  ),
                 ListTile(
                   leading: const Icon(Icons.rocket_launch_outlined),
                   title: const Text('一键部署说明'),
@@ -198,6 +192,15 @@ class _SettingsPageState extends State<SettingsPage> {
                     ),
                   ),
                 ),
+                const Divider(),
+                const ListTile(title: Text('配置备份')),
+                if (widget.onOpenConfigBackup != null)
+                  ListTile(
+                    leading: const Icon(Icons.cloud_upload_outlined),
+                    title: const Text('备份 / 恢复配置'),
+                    subtitle: const Text('密码即钥匙：同密码覆盖、新密码新建，可看服务器上有几个备份并删除'),
+                    onTap: widget.onOpenConfigBackup,
+                  ),
                 const Divider(),
                 const ListTile(title: Text('外观与语言')),
                 SwitchListTile(
@@ -286,7 +289,7 @@ class _SettingsPageState extends State<SettingsPage> {
                 const ListTile(
                   leading: Icon(Icons.info_outline),
                   title: Text('关于'),
-                  subtitle: Text('神 v3.16.0 · Hermes 集成入口'),
+                  subtitle: Text('神 v3.23.0 · Hermes 集成入口'),
                 ),
               ],
             ),
