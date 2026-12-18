@@ -1115,8 +1115,8 @@ class _PortalPageState extends State<PortalPage> with WidgetsBindingObserver {
                 onTap: () => Navigator.pop(ctx, 'add'),
               ),
               const Divider(height: 1),
-              const Padding(
-                padding: EdgeInsets.fromLTRB(16, 12, 16, 4),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
                 child: Align(
                   alignment: Alignment.centerLeft,
                   child: Text('恢复已删除的内置站点', style: TextStyle(fontSize: 13, color: Theme.of(context).colorScheme.onSurfaceVariant)),
@@ -1284,8 +1284,8 @@ class _PortalPageState extends State<PortalPage> with WidgetsBindingObserver {
               ..._sitesIn(g).where(match).map(tileFor),
               if (g == '我的站点' && q.isEmpty) _addTile(),
             ]),
-        const Padding(
-          padding: EdgeInsets.all(16),
+        Padding(
+          padding: const EdgeInsets.all(16),
           child: Text(
             '点图标在 App 内全屏打开，可同时开多个；网页右边缘小按钮展开页签切换。登录态保留。长按图标可编辑网址、修改图标、拖动排序或删除；删掉的内置站点可在「添加」里恢复。',
             style: TextStyle(fontSize: 12, color: Theme.of(context).colorScheme.onSurfaceVariant),

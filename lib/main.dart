@@ -313,7 +313,7 @@ class _HermesAppState extends State<HermesApp> {
             borderSide: const BorderSide(color: kAccent, width: 1.4),
           ),
         ),
-        pageTransitionsTheme: const PageTransitionsTheme(
+        pageTransitionsTheme: PageTransitionsTheme(
           builders: <TargetPlatform, PageTransitionsBuilder>{
             TargetPlatform.android: CupertinoPageTransitionsBuilder(),
             TargetPlatform.iOS: CupertinoPageTransitionsBuilder(),
