@@ -2097,11 +2097,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   StreamSubscription<dynamic>? _speechSub;
   Timer? _notifTimer;
   bool _pollingNotifs = false;
+  bool _showJumpToBottom = false;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _chatScrollController.addListener(_onChatScroll);
     _initialize();
   }
 
@@ -2175,7 +2177,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     );
     unawaited(_pollNotifications());
     _notifTimer = Timer.periodic(
-      const Duration(seconds: 180),
+      const Duration(seconds: 600),
       (_) => unawaited(_pollNotifications()),
     );
     _listenSpeechEvents();
@@ -2444,6 +2446,24 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         _chatScrollController.position.maxScrollExtent,
       );
     });
+  }
+
+  void _onChatScroll() {
+    if (!_chatScrollController.hasClients) return;
+    final ScrollPosition pos = _chatScrollController.position;
+    final bool show = pos.maxScrollExtent - pos.pixels > 240;
+    if (show != _showJumpToBottom && mounted) {
+      setState(() => _showJumpToBottom = show);
+    }
+  }
+
+  void _jumpToBottom() {
+    if (!_chatScrollController.hasClients) return;
+    _chatScrollController.animateTo(
+      _chatScrollController.position.maxScrollExtent,
+      duration: const Duration(milliseconds: 320),
+      curve: Curves.easeOutCubic,
+    );
   }
 
   void _showSnack(String text) {
@@ -2769,7 +2789,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         _waitTimer = null;
         return;
       }
-      if (mounted && _busy) setState(() {});
+      if (mounted && _busy && _appResumed) setState(() {});
     });
   }
 
@@ -2915,12 +2935,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           }
           if (serverUpdatedAt > 0) request.serverUpdatedAt = serverUpdatedAt;
           request.hasContent = content.trim().isNotEmpty;
-          if (mounted && _currentConversationId == conversation.id) {
+          if (mounted &&
+              _appResumed &&
+              _currentConversationId == conversation.id) {
             setState(() {});
-            // Anchor at the reply's first sentence: never force-scroll
-            // while streaming. Only follow if the user is already at
-            // the bottom; scrolling up to read is never overridden.
-            _scrollChatToBottom();
+            // 回复不跟随滚动：停在回复最上方，用户自己往下看，
+            // 右下角箭头直达底部。
           }
           unawaited(_persistConversations());
     }
@@ -2965,7 +2985,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       });
       _maybeCompact(conversation);
       await _persistConversations(force: true);
-      _scrollChatToBottom();
       unawaited(_refreshBalance());
       // App 不在前台（或不在这个对话）时，回复完成必弹系统通知；
       // 前台服务 JobWatch 是另一道保险，两边 id 不同可能各弹一条，
@@ -3015,7 +3034,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         }
       });
       await _persistConversations(force: true);
-      _scrollChatToBottom();
     } finally {
       unawaited(
         _notifyChannel
@@ -3612,8 +3630,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     return Column(
       children: <Widget>[
         Expanded(
-          child: ListView.builder(
-            controller: _chatScrollController,
+          child: Stack(
+            children: <Widget>[
+              ListView.builder(
+                controller: _chatScrollController,
             padding: const EdgeInsets.fromLTRB(16, 14, 16, 18),
             itemCount: _displayMessages.length,
             itemBuilder: (BuildContext context, int index) {
@@ -3626,8 +3646,25 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 onRetry: _retryLast,
                 retryEnabled: !_busy,
                 onDownloadFile: _downloadInlineFile,
-              );
-            },
+                  );
+                },
+              ),
+              if (_showJumpToBottom)
+                Positioned(
+                  right: 14,
+                  bottom: 10,
+                  child: Material(
+                    color: kCard,
+                    shape: const CircleBorder(),
+                    elevation: 3,
+                    child: IconButton(
+                      onPressed: _jumpToBottom,
+                      icon: Icon(Icons.keyboard_arrow_down, color: kText),
+                      tooltip: '直达底部',
+                    ),
+                  ),
+                ),
+            ],
           ),
         ),
         if (_speechStatus.isNotEmpty)
@@ -3810,7 +3847,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 ratio: _contextRatio,
                 used: _effectiveUsedTokens,
                 limit: _contextLimit,
-                onTap: _showTokenDetail,
+                onTap: () => unawaited(_showTokenDetail()),
               ),
               const SizedBox(width: 8),
               SizedBox(
@@ -3852,6 +3889,25 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   Future<void> _exportCurrent() async {
     final Conversation conversation = _conversation;
+    final bool? confirmed = await showDialog<bool>(
+      context: context,
+      builder: (BuildContext context) => AlertDialog(
+        title: const Text('导出对话'),
+        content: Text(
+            '把「${conversation.title}」导出为 Markdown 存入文件库吗？'),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('导出'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
     final StringBuffer out = StringBuffer('# ${conversation.title}\n\n');
     for (final ChatMessage m in conversation.displayMessages) {
       out.writeln(m.role == 'user' ? '## 我' : '## Hermes');
@@ -4122,11 +4178,19 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     }
   }
 
-  void _showTokenDetail() {
+  Future<void> _showTokenDetail() async {
+    await _refreshBalance();
+    if (!mounted) return;
     final Conversation conversation = _conversation;
     final Map<String, dynamic>? last = conversation.lastUsage;
     final List<String> lines = <String>[
       '上下文：约 $_effectiveUsedTokens / $_contextLimit token（${(_contextRatio * 100).toStringAsFixed(1)}%）',
+      if (_balanceValue != null)
+        'DeepSeek 余额：¥${_balanceValue!.toStringAsFixed(2)}'
+      else if (_balanceKey.isEmpty)
+        '余额：未配置 DeepSeek Key，查不到'
+      else
+        '余额：暂时查不到，稍后再点开看',
     ];
     if (last != null) {
       final int prompt = (last['prompt_tokens'] as num?)?.toInt() ?? 0;
@@ -4689,6 +4753,11 @@ class _MessageViewState extends State<_MessageView> {
     _typeTimer?.cancel();
     _typeTimer = Timer.periodic(const Duration(milliseconds: 28), (_) {
       if (!mounted) return;
+      // 省电：App 在后台时打字机暂停，回前台继续。
+      if (WidgetsBinding.instance.lifecycleState !=
+          AppLifecycleState.resumed) {
+        return;
+      }
       final int total = widget.message.content.length;
       if (_shown >= total) {
         if (!widget.message.isStreaming) {
@@ -4992,7 +5061,8 @@ List<Widget> _buildContentSegments(
   for (final RegExpMatch match in kFileMarkerPattern.allMatches(content)) {
     final String before = content.substring(cursor, match.start).trim();
     if (before.isNotEmpty) {
-      widgets.addAll(_paragraphBubbles(context, before));
+      widgets.add(_replyBubble(context, before));
+      widgets.add(const SizedBox(height: 10));
     }
     final String name = match.group(1)!.trim();
     if (name.isNotEmpty && !name.contains('/') && !name.contains('\\')) {
@@ -5003,7 +5073,8 @@ List<Widget> _buildContentSegments(
   }
   final String rest = content.substring(cursor).trim();
   if (rest.isNotEmpty) {
-    widgets.addAll(_paragraphBubbles(context, rest));
+    widgets.add(_replyBubble(context, rest));
+    widgets.add(const SizedBox(height: 10));
   }
   if (widgets.isNotEmpty && widgets.last is SizedBox) {
     widgets.removeLast();
@@ -5011,99 +5082,31 @@ List<Widget> _buildContentSegments(
   return widgets;
 }
 
-/// Split assistant text into one bubble per paragraph (blank-line separated),
-/// like Muse. Fenced code blocks stay whole; very long paragraphs are
-/// further split at sentence boundaries so no bubble fills the screen.
-List<String> _splitParagraphs(String text) {
-  final List<String> paragraphs = <String>[];
-  final StringBuffer current = StringBuffer();
-  bool inFence = false;
-  void flush() {
-    final String part = current.toString().trim();
-    if (part.isNotEmpty) paragraphs.add(part);
-    current.clear();
-  }
-
-  for (final String line in text.split('\n')) {
-    if (line.trimLeft().startsWith('```')) {
-      if (!inFence) flush();
-      inFence = !inFence;
-      current.writeln(line);
-      if (!inFence) flush();
-      continue;
-    }
-    if (!inFence && line.trim().isEmpty) {
-      flush();
-      continue;
-    }
-    current.writeln(line);
-  }
-  flush();
-
-  final List<String> result = <String>[];
-  for (final String paragraph in paragraphs) {
-    if (paragraph.length <= 360 || paragraph.startsWith('```')) {
-      result.add(paragraph);
-      continue;
-    }
-    final StringBuffer chunk = StringBuffer();
-    final List<String> sentences = <String>[];
-    final StringBuffer sentenceBuffer = StringBuffer();
-    for (final int rune in paragraph.runes) {
-      final String char = String.fromCharCode(rune);
-      sentenceBuffer.write(char);
-      if ('。！？!?'.contains(char)) {
-        sentences.add(sentenceBuffer.toString());
-        sentenceBuffer.clear();
-      }
-    }
-    if (sentenceBuffer.isNotEmpty) sentences.add(sentenceBuffer.toString());
-    for (final String sentence in sentences) {
-      if (sentence.trim().isEmpty) continue;
-      if (chunk.length > 0 && chunk.length + sentence.length > 280) {
-        result.add(chunk.toString().trim());
-        chunk.clear();
-      }
-      chunk.write(sentence);
-    }
-    if (chunk.toString().trim().isNotEmpty) {
-      result.add(chunk.toString().trim());
-    }
-  }
-  return result;
-}
-
-List<Widget> _paragraphBubbles(BuildContext context, String text) {
-  final List<Widget> widgets = <Widget>[];
-  for (final String paragraph in _splitParagraphs(text)) {
-    widgets.add(
-      Align(
-        alignment: Alignment.centerLeft,
-        child: Container(
-          constraints: BoxConstraints(
-            maxWidth: MediaQuery.sizeOf(context).width * 0.88,
-          ),
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-          decoration: BoxDecoration(
-            color: kCard,
-            borderRadius: const BorderRadius.only(
-              topLeft: Radius.circular(6),
-              topRight: Radius.circular(18),
-              bottomLeft: Radius.circular(18),
-              bottomRight: Radius.circular(18),
-            ),
-            border: Border.all(color: kLine),
-          ),
-          child: SelectableText(
-            paragraph,
-            style: TextStyle(fontSize: 16, height: 1.55, color: kText),
-          ),
-        ),
+/// 一条回复完整一个框，不再按段落截断分开。
+Widget _replyBubble(BuildContext context, String text) {
+  return Align(
+    alignment: Alignment.centerLeft,
+    child: Container(
+      constraints: BoxConstraints(
+        maxWidth: MediaQuery.sizeOf(context).width * 0.92,
       ),
-    );
-    widgets.add(const SizedBox(height: 8));
-  }
-  return widgets;
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+      decoration: BoxDecoration(
+        color: kCard,
+        borderRadius: const BorderRadius.only(
+          topLeft: Radius.circular(6),
+          topRight: Radius.circular(18),
+          bottomLeft: Radius.circular(18),
+          bottomRight: Radius.circular(18),
+        ),
+        border: Border.all(color: kLine),
+      ),
+      child: SelectableText(
+        text,
+        style: TextStyle(fontSize: 16, height: 1.55, color: kText),
+      ),
+    ),
+  );
 }
 
 class _InlineFileCard extends StatelessWidget {

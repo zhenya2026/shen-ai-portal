@@ -17,7 +17,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 /**
- * 低功耗常驻：Hermes 思考期间前台服务保活，15 秒轮询一次服务器任务；
+ * 低功耗常驻：Hermes 思考期间前台服务保活，30 秒轮询一次服务器任务；
  * 完成且 App 不在前台时发系统通知。任务结束即停，不长期耗电。
  * 清后台后进程被杀则服务随之消失，靠 App 重开时恢复轮询接上结果。
  */
@@ -108,7 +108,7 @@ class JobWatchService : Service() {
                     // 网络抖动：继续低频轮询，服务器任务不受影响。
                 }
                 try {
-                    Thread.sleep(15000)
+                    Thread.sleep(30000)
                 } catch (_: InterruptedException) {
                     break
                 }

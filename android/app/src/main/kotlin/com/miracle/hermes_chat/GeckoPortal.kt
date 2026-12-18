@@ -112,10 +112,11 @@ object GeckoPortal {
                         sessions.forEach { (id, session) ->
                             try {
                                 if (session.isOpen) {
-                                    // 保持 active：后台标签的 JS/网络/标题
-                                    // 变化要继续跑，网页新消息才能转系统
-                                    // 通知；只取消焦点并暂停媒体降耗。
-                                    session.setActive(true)
+                                    // 省电：只有当前标签 active，其余
+                                    // 真暂停（停 JS 定时器/网络/渲染）。
+                                    // 代价：后台标签标题变化不再转
+                                    // 系统通知，耗电优先。
+                                    session.setActive(id == tid)
                                     session.setFocused(id == tid)
                                     if (id != tid) pauseMedia(session)
                                 }
@@ -124,13 +125,12 @@ object GeckoPortal {
                         result.success(true)
                     }
                     "suspendAll" -> {
-                        // 切出探索页/退后台：取消焦点+暂停媒体，但保持
-                        // active 让标题变化/通知拦截继续工作（系统通知
-                        // 需求优先于彻底暂停；媒体暂停是主要降耗手段）。
+                        // 切出探索页/退后台：全部真暂停省电
+                        // （此前保持 active 导致后台数小时耗电）。
                         sessions.values.forEach { s ->
                             try {
                                 if (s.isOpen) {
-                                    s.setActive(true); s.setFocused(false)
+                                    s.setActive(false); s.setFocused(false)
                                     pauseMedia(s)
                                 }
                             } catch (_: Exception) {}
