@@ -4252,8 +4252,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           refreshDialog = setDialogState;
           return AlertDialog(
             title: const Text('Token 详情'),
-            content: SelectableText(buildLines().join('
-'),
+            content: SelectableText(buildLines().join('\n'),
                 style: const TextStyle(height: 1.6)),
             actions: <Widget>[
               TextButton(
