@@ -2086,6 +2086,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   String _serverFilesError = '';
   final Set<String> _downloadingServerFiles = <String>{};
   final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
+  bool _drawerOpen = false;
+  DateTime _drawerClosedAt = DateTime.fromMillisecondsSinceEpoch(0);
   List<String> _quickCommands = <String>['查服务器状态', '帮我做个PPT', '今日新闻'];
   bool _autoSpeak = false;
   double? _balanceValue;
@@ -3253,9 +3255,27 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       return const Scaffold(body: Center(child: CircularProgressIndicator()));
     }
     final bool webFull = _tab == 2 && _portalWeb;
-    return Scaffold(
+    // 左边缘右滑/系统返回手势：打开左侧菜单，不直接退回桌面（真机反馈）。
+    // 网页全屏时不拦，仍走网页后退；菜单已开时返回只关菜单。
+    return PopScope(
+      canPop: webFull,
+      onPopInvokedWithResult: (bool didPop, Object? result) {
+        if (!didPop &&
+            !webFull &&
+            !_drawerOpen &&
+            DateTime.now().difference(_drawerClosedAt) >
+                const Duration(milliseconds: 600)) {
+          _scaffoldKey.currentState?.openDrawer();
+        }
+      },
+      child: Scaffold(
       key: _scaffoldKey,
       drawer: _buildConversationDrawer(),
+      drawerEdgeDragWidth: 56,
+      onDrawerChanged: (bool open) {
+        _drawerOpen = open;
+        if (!open) _drawerClosedAt = DateTime.now();
+      },
       body: SafeArea(
         // 网页全屏也保留状态栏安全区，网页不钻到状态栏下面重叠。
         top: true,
@@ -3287,6 +3307,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             ),
           ],
         ),
+      ),
       ),
     );
   }
@@ -3849,7 +3870,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 ratio: _contextRatio,
                 used: _effectiveUsedTokens,
                 limit: _contextLimit,
-                onTap: () => unawaited(_showTokenDetail()),
+                onTap: () => _showTokenDetail(),
               ),
               const SizedBox(width: 8),
               SizedBox(
@@ -4180,58 +4201,74 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> _showTokenDetail() async {
-    await _refreshBalance();
-    if (!mounted) return;
+  void _showTokenDetail() {
+    // 先弹窗、余额后台刷新：以前等网络查完余额才弹窗，
+    // 网络不稳时点下去卡一下才出来（真机反馈）。
     final Conversation conversation = _conversation;
-    final Map<String, dynamic>? last = conversation.lastUsage;
-    final List<String> lines = <String>[
-      '上下文：约 $_effectiveUsedTokens / $_contextLimit token（${(_contextRatio * 100).toStringAsFixed(1)}%）',
-      if (_balanceValue != null)
-        'DeepSeek 余额：¥${_balanceValue!.toStringAsFixed(2)}'
-      else if (_balanceKey.isEmpty)
-        '余额：未配置 DeepSeek Key，查不到'
-      else
-        '余额：暂时查不到，稍后再点开看',
-    ];
-    if (last != null) {
-      final int prompt = (last['prompt_tokens'] as num?)?.toInt() ?? 0;
-      final int completion = (last['completion_tokens'] as num?)?.toInt() ?? 0;
-      lines.add('本次：输入 $prompt / 输出 $completion / 合计 ${prompt + completion}');
-      final int cached = cachedTokensOf(last);
-      if (cached >= 0) {
-        lines.add(
-          '缓存命中：$cached token（命中率 ${prompt > 0 ? (cached * 100.0 / prompt).toStringAsFixed(1) : '0.0'}%）',
-        );
-        final int? miss = (last['prompt_cache_miss_tokens'] as num?)?.toInt();
-        if (miss != null) lines.add('缓存未命中：$miss token');
-      } else {
-        lines.add('缓存命中：Hermes 网关未返回缓存数据');
+    List<String> buildLines() {
+      final Map<String, dynamic>? last = conversation.lastUsage;
+      final List<String> lines = <String>[
+        '上下文：约 $_effectiveUsedTokens / $_contextLimit token（${(_contextRatio * 100).toStringAsFixed(1)}%）',
+        if (_balanceValue != null)
+          'DeepSeek 余额：¥${_balanceValue!.toStringAsFixed(2)}'
+        else if (_balanceKey.isEmpty)
+          '余额：未配置 DeepSeek Key，查不到'
+        else
+          '余额：查询中…',
+      ];
+      if (last != null) {
+        final int prompt = (last['prompt_tokens'] as num?)?.toInt() ?? 0;
+        final int completion = (last['completion_tokens'] as num?)?.toInt() ?? 0;
+        lines.add('本次：输入 $prompt / 输出 $completion / 合计 ${prompt + completion}');
+        final int cached = cachedTokensOf(last);
+        if (cached >= 0) {
+          lines.add(
+            '缓存命中：$cached token（命中率 ${prompt > 0 ? (cached * 100.0 / prompt).toStringAsFixed(1) : '0.0'}%）',
+          );
+          final int? miss = (last['prompt_cache_miss_tokens'] as num?)?.toInt();
+          if (miss != null) lines.add('缓存未命中：$miss token');
+        } else {
+          lines.add('缓存命中：Hermes 网关未返回缓存数据');
+        }
       }
-    }
-    if (conversation.usageRequests > 0) {
-      lines.add(
-        '本对话累计：${conversation.usageRequests} 次请求，输入 ${conversation.usagePrompt} / 输出 ${conversation.usageCompletion} / 总消耗 ${conversation.usagePrompt + conversation.usageCompletion}',
-      );
-      if (conversation.usageCachedKnown) {
+      if (conversation.usageRequests > 0) {
         lines.add(
-          '缓存命中累计：${conversation.usageCached} token（命中率 ${conversation.usagePrompt > 0 ? (conversation.usageCached * 100.0 / conversation.usagePrompt).toStringAsFixed(1) : '0.0'}%）',
+          '本对话累计：${conversation.usageRequests} 次请求，输入 ${conversation.usagePrompt} / 输出 ${conversation.usageCompletion} / 总消耗 ${conversation.usagePrompt + conversation.usageCompletion}',
         );
+        if (conversation.usageCachedKnown) {
+          lines.add(
+            '缓存命中累计：${conversation.usageCached} token（命中率 ${conversation.usagePrompt > 0 ? (conversation.usageCached * 100.0 / conversation.usagePrompt).toStringAsFixed(1) : '0.0'}%）',
+          );
+        }
       }
+      return lines;
     }
+
+    StateSetter? refreshDialog;
     showDialog<void>(
       context: context,
-      builder: (BuildContext context) => AlertDialog(
-        title: const Text('Token 详情'),
-        content: SelectableText(lines.join('\n'), style: const TextStyle(height: 1.6)),
-        actions: <Widget>[
-          TextButton(
-            onPressed: () => Navigator.of(context).pop(),
-            child: const Text('关闭'),
-          ),
-        ],
+      builder: (BuildContext context) => StatefulBuilder(
+        builder: (BuildContext context, StateSetter setDialogState) {
+          refreshDialog = setDialogState;
+          return AlertDialog(
+            title: const Text('Token 详情'),
+            content: SelectableText(buildLines().join('
+'),
+                style: const TextStyle(height: 1.6)),
+            actions: <Widget>[
+              TextButton(
+                onPressed: () => Navigator.of(context).pop(),
+                child: const Text('关闭'),
+              ),
+            ],
+          );
+        },
       ),
-    );
+    ).whenComplete(() => refreshDialog = null);
+    unawaited(_refreshBalance().then((_) {
+      // 余额回来只刷新弹窗内容，不阻塞打开。
+      refreshDialog?.call(() {});
+    }));
   }
 
   Widget _buildFilesPage() {

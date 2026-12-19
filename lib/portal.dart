@@ -151,8 +151,8 @@ class _PortalPageState extends State<PortalPage> with WidgetsBindingObserver {
   Map<String, Map<String, dynamic>> _iconOverrides = <String, Map<String, dynamic>>{};
   bool _dragMode = false;
   String _query = '';
-  // 探索页图标本地缓存：下载到 App 缓存目录，打开读本地；
-  // 设置里清缓存会删缓存目录，下次打开自动重新下载。
+  // 探索页图标持久缓存：下载到 App 文档目录，打开读本地；
+  // 不放缓存目录（会被系统清掉，网络不好时全变字母）。
   final Map<String, File> _iconCache = <String, File>{};
   final Set<String> _iconLoading = <String>{};
   Directory? _iconCacheDir; // 长按菜单选「拖动排序」后进入，避免长按冲突
@@ -402,6 +402,7 @@ class _PortalPageState extends State<PortalPage> with WidgetsBindingObserver {
       }
     });
     _loadCustom();
+    unawaited(_preloadIconCache());
   }
 
   Future<void> _loadCustom() async {
@@ -948,9 +949,27 @@ class _PortalPageState extends State<PortalPage> with WidgetsBindingObserver {
 
   Future<Directory> _faviconDir() async {
     if (_iconCacheDir != null) return _iconCacheDir!;
-    final Directory cache = await getApplicationCacheDirectory();
-    final Directory dir = Directory('${cache.path}/portal_favicons');
+    // 图标放文档目录持久保存：缓存目录会被系统/清缓存删掉，
+    // 一删网络不好时就全变字母兜底（真机反馈）。
+    final Directory docs = await getApplicationDocumentsDirectory();
+    final Directory dir = Directory('${docs.path}/portal_favicons');
     if (!await dir.exists()) await dir.create(recursive: true);
+    // 旧版缓存目录里已下载的图标搬过来，不重复下载。
+    try {
+      final Directory cache = await getApplicationCacheDirectory();
+      final Directory oldDir = Directory('${cache.path}/portal_favicons');
+      if (await oldDir.exists()) {
+        await for (final FileSystemEntity e in oldDir.list()) {
+          if (e is File) {
+            final File target =
+                File('${dir.path}/${e.uri.pathSegments.last}');
+            if (!await target.exists() && await e.length() > 0) {
+              await e.copy(target.path);
+            }
+          }
+        }
+      }
+    } catch (_) {}
     _iconCacheDir = dir;
     return dir;
   }
@@ -958,8 +977,66 @@ class _PortalPageState extends State<PortalPage> with WidgetsBindingObserver {
   String _faviconName(PortalSite site) =>
       '${site.domain.replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '_')}.png';
 
+  /// 启动时把已缓存图标一次性读进内存，打开探索页直接显示真图标，
+  /// 不等逐个异步查文件、更不等网络。
+  Future<void> _preloadIconCache() async {
+    try {
+      final Directory dir = await _faviconDir();
+      await for (final FileSystemEntity e in dir.list()) {
+        if (e is File && await e.length() > 0) {
+          String name = e.uri.pathSegments.last;
+          if (name.endsWith('.png')) {
+            name = name.substring(0, name.length - 4);
+          }
+          _iconCache[name] = e;
+        }
+      }
+      if (mounted && _iconCache.isNotEmpty) setState(() {});
+    } catch (_) {}
+  }
+
+  bool _looksLikeImage(List<int> b) {
+    if (b.length < 100) return false;
+    bool starts(List<int> magic) {
+      if (b.length < magic.length) return false;
+      for (int i = 0; i < magic.length; i++) {
+        if (b[i] != magic[i]) return false;
+      }
+      return true;
+    }
+    return starts(const <int>[0x89, 0x50, 0x4E, 0x47]) || // PNG
+        starts(const <int>[0xFF, 0xD8, 0xFF]) || // JPEG
+        starts(const <int>[0x47, 0x49, 0x46, 0x38]) || // GIF
+        (b.length > 12 &&
+            starts(const <int>[0x52, 0x49, 0x46, 0x46]) &&
+            b[8] == 0x57 && b[9] == 0x45 && b[10] == 0x42 && b[11] == 0x50); // WebP
+  }
+
+  Future<List<int>?> _downloadIcon(Uri uri) async {
+    final HttpClient client = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 5);
+    try {
+      final HttpClientRequest req =
+          await client.getUrl(uri).timeout(const Duration(seconds: 6));
+      req.headers.set(HttpHeaders.userAgentHeader,
+          'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36');
+      final HttpClientResponse resp =
+          await req.close().timeout(const Duration(seconds: 6));
+      if (resp.statusCode != 200) return null;
+      final List<int> bytes = await resp
+          .fold<List<int>>(<int>[], (List<int> a, List<int> b) => a..addAll(b))
+          .timeout(const Duration(seconds: 8));
+      return _looksLikeImage(bytes) ? bytes : null;
+    } catch (_) {
+      return null;
+    } finally {
+      client.close(force: true);
+    }
+  }
+
   void _ensureIconCached(PortalSite site) {
-    if (_iconCache.containsKey(site.domain) ||
+    if (site.domain.isEmpty ||
+        _iconCache.containsKey(site.domain) ||
         _iconLoading.contains(site.domain)) {
       return;
     }
@@ -970,26 +1047,29 @@ class _PortalPageState extends State<PortalPage> with WidgetsBindingObserver {
         final File f = File('${dir.path}/${_faviconName(site)}');
         if (await f.exists() && await f.length() > 0) {
           _iconCache[site.domain] = f;
-        } else {
-          final HttpClient client = HttpClient();
-          try {
-            final HttpClientRequest req = await client.getUrl(Uri.parse(
-                'https://www.google.com/s2/favicons?domain=${site.domain}&sz=128'));
-            final HttpClientResponse resp = await req.close();
-            if (resp.statusCode == 200) {
-              final List<int> bytes = await resp
-                  .fold<List<int>>(<int>[], (List<int> a, List<int> b) => a..addAll(b));
-              if (bytes.isNotEmpty) {
-                await f.writeAsBytes(bytes, flush: true);
-                _iconCache[site.domain] = f;
-              }
-            }
-          } finally {
-            client.close(force: true);
-          }
+          return;
+        }
+        // 多源依次试：单一 Google 图标服务网络不稳时全灭，
+        // DuckDuckGo 与站点直连兜底。成功一次就持久缓存，之后不再走网络。
+        final List<Uri> sources = <Uri>[
+          Uri.parse(
+              'https://icons.duckduckgo.com/ip3/${site.domain}.ico'),
+          Uri.parse(
+              'https://www.google.com/s2/favicons?domain=${site.domain}&sz=128'),
+          Uri.parse('https://${site.domain}/apple-touch-icon.png'),
+          Uri.parse('https://${site.domain}/favicon.ico'),
+        ];
+        for (final Uri uri in sources) {
+          final List<int>? bytes = await _downloadIcon(uri);
+          if (bytes == null) continue;
+          final File tmp = File('${f.path}.tmp');
+          await tmp.writeAsBytes(bytes, flush: true);
+          await tmp.rename(f.path);
+          _iconCache[site.domain] = f;
+          break;
         }
       } catch (_) {
-        // 下不到就显示字母兜底，下次打开再试。
+        // 全下不到才显示字母兜底，下次打开再试；已缓存的永不回退。
       } finally {
         _iconLoading.remove(site.domain);
         if (mounted && _iconCache.containsKey(site.domain)) setState(() {});
