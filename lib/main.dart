@@ -3632,8 +3632,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         Expanded(
           child: Stack(
             children: <Widget>[
-              ListView.builder(
-                controller: _chatScrollController,
+              SelectionArea(
+                child: ListView.builder(
+                  controller: _chatScrollController,
             padding: const EdgeInsets.fromLTRB(16, 14, 16, 18),
             itemCount: _displayMessages.length,
             itemBuilder: (BuildContext context, int index) {
@@ -3648,6 +3649,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 onDownloadFile: _downloadInlineFile,
                   );
                 },
+                ),
               ),
               if (_showJumpToBottom)
                 Positioned(
@@ -4884,7 +4886,7 @@ class _MessageViewState extends State<_MessageView> {
                         ),
                         const SizedBox(height: 8),
                       ],
-                      SelectableText(
+                      Text(
                         message.content,
                         style: TextStyle(
                           fontSize: 16,
@@ -5025,7 +5027,7 @@ class _MessageViewState extends State<_MessageView> {
             const SizedBox(height: 10),
           ],
           if (message.content.isEmpty && message.isStreaming)
-            SelectableText(
+            Text(
               '正在思考…',
               style: TextStyle(fontSize: 16, height: 1.55, color: kDim),
             )
@@ -5101,7 +5103,10 @@ Widget _replyBubble(BuildContext context, String text) {
         ),
         border: Border.all(color: kLine),
       ),
-      child: SelectableText(
+      // Plain Text, not SelectableText: SelectableText creates its own
+      // scrollable and traps vertical drags inside the bubble. The chat
+      // list's SelectionArea still provides long-press selection/copy.
+      child: Text(
         text,
         style: TextStyle(fontSize: 16, height: 1.55, color: kText),
       ),
